@@ -147,8 +147,52 @@ window.addEventListener('pointerup', (e) => {
 window.addEventListener('wheel', (e) => { if (over && e.deltaY !== 0) host.scale(-e.deltaY); }, { passive: true });
 window.addEventListener('contextmenu', (e) => { e.preventDefault(); if (over) host.menu(); });
 
+// Fish Audio voice: ask the main process for MP3 bytes and play them through the lip sync
+// module, which measures the audio level so the mouth follows the voice. Returns true if playing.
+let speechSeq = 0;
+let plainAudio = null;
+function stopVoice() {
+  speechSeq++;
+  if (plainAudio) { try { plainAudio.pause(); } catch { /* ignore */ } plainAudio = null; }
+}
+async function speakFish(text, seq) {
+  if (!host.tts) return false;
+  try {
+    const result = await host.tts(text);
+    if (seq !== speechSeq || !settings.speak) return seq !== speechSeq; // replaced by a newer line
+    if (!result?.ok || !result.audio) return false;
+    const bytes = result.audio instanceof Uint8Array ? result.audio : new Uint8Array(result.audio);
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }));
+    let played = false;
+    if (lips?.playAudio) played = await lips.playAudio(url);
+    if (!played) {
+      plainAudio = new Audio(url);
+      await plainAudio.play();
+      played = true;
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 120000);
+    window.__mikuVoice = { engine: 'fish', model: result.model || '' };
+    return played;
+  } catch {
+    return false;
+  }
+}
+
+// Says a line: Fish Audio first, then speech synthesis. Lip sync follows either one.
+async function speakLine(text) {
+  if (!settings.speak || !text) return false;
+  stopVoice();
+  try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
+  const seq = speechSeq;
+  lips?.stop();
+  if (await speakFish(text, seq)) return true;
+  if (seq !== speechSeq) return true;
+  window.__mikuVoice = { engine: 'browser' };
+  return speakSynth(text);
+}
+
 // Speech synthesis with lip sync. Resolves when the utterance ends.
-function speak(text) {
+function speakSynth(text) {
   if (!settings.speak || !text || !window.speechSynthesis) return false;
   try {
     window.speechSynthesis.cancel();
@@ -224,12 +268,19 @@ function react(reaction) {
     keepBubbleOnScreen();
   }
   lips?.stop();
-  const spoke = settings.lipSync === false ? false : speak(reaction.text);
-  if (settings.lipSync === false && settings.speak) speak(reaction.text);
+  const state = { text: reaction.text, reply: reaction.reply || '', replyFallback: Boolean(reaction.replyFallback), emote, label: reaction.label || '', source: reaction.source || '', spoke: false, mouth: lips?.state ?? null, avatar: live2d ? 'live2d' : '3d', motion: lastMotion, live2dMouth: live2d ? live2d.mouthValue() : null };
+  window.__mikuDesktopState = state;
+  const willSpeak = Boolean(settings.speak && reaction.text);
   // Speech off (or unavailable): a short talking motion while the line is shown.
-  if (!spoke && settings.lipSync !== false) lips?.silentTalk(reaction.text, reaction.seconds || 7);
-
-  window.__mikuDesktopState = { text: reaction.text, reply: reaction.reply || '', replyFallback: Boolean(reaction.replyFallback), emote, label: reaction.label || '', source: reaction.source || '', spoke, mouth: lips?.state ?? null, avatar: live2d ? 'live2d' : '3d', motion: lastMotion, live2dMouth: live2d ? live2d.mouthValue() : null };
+  if (!willSpeak && settings.lipSync !== false) lips?.silentTalk(reaction.text, reaction.seconds || 7);
+  if (willSpeak) {
+    void speakLine(reaction.text).then((spoke) => {
+      if (window.__mikuDesktopState !== state) return;
+      state.spoke = spoke;
+      state.voice = window.__mikuVoice?.engine || '';
+      if (!spoke && settings.lipSync !== false) lips?.silentTalk(reaction.text, reaction.seconds || 7);
+    });
+  }
 }
 
 async function start() {
@@ -289,6 +340,7 @@ async function start() {
     settings = { ...settings, ...next };
     if (!settings.bubble) bubbleEl.hidden = true;
     if (settings.lipSync === false) lips?.stop();
+    if (!settings.speak) { stopVoice(); try { window.speechSynthesis?.cancel(); } catch { /* ignore */ } lips?.stop(); }
     if (avatarInfo?.live2d && next.avatar && next.avatar !== 'auto') {
       const want = next.avatar;
       const have = live2d ? 'live2d' : '3d';

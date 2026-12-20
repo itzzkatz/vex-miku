@@ -31,7 +31,7 @@ Every Miku speech bubble is drawn by the OpenUI `Renderer` with the companion li
 
 ## Miku's reactions
 
-Reactions show as speech bubbles, and Miku's 3D model moves to match: happy bounces on kills, a big hype jump on multikills, a sad slump on deaths, an alert shake on minimap spots and spike plants, and a head tilt while listening to you. Sweet / Tease / Roast keep her playful personality. "Speak lines aloud" uses browser speech synthesis. "Fresh AI lines" swaps in a line from `/api/coach` when the backend is reachable.
+Reactions show as speech bubbles, and Miku's 3D model moves to match: happy bounces on kills, a big hype jump on multikills, a sad slump on deaths, an alert shake on minimap spots and spike plants, and a head tilt while listening to you. Sweet / Tease / Roast keep her playful personality. "Speak lines aloud" speaks each line in a Fish Audio Miku voice when a Fish Audio key is set up, and otherwise uses browser speech synthesis (see "Miku's voice" below). "Fresh AI lines" swaps in a line from `/api/coach` when the backend is reachable.
 
 ## Run locally
 
@@ -62,7 +62,8 @@ The web app shows a **Desktop Miku connected** pill when the desktop app is runn
 
 `hatsune_miku.glb` has no morph targets (no mouth shapes), and its mouth bone has no skin weights, so the mouth cannot be opened by the model itself. The desktop app builds a small mouth at runtime on top of the closed mouth painted on the face texture, attached to her head bone. It opens and closes:
 
-- with speech synthesis, while "Speak lines aloud" is on (word boundaries plus a syllable rhythm);
+- with the Fish Audio voice audio, while "Speak lines aloud" is on and a Fish Audio key is set up (the played audio's sound level);
+- with speech synthesis, while "Speak lines aloud" is on and the Fish Audio voice is unavailable (word boundaries plus a syllable rhythm);
 - with the sound level when audio is played through the lip sync module;
 - when speech is off, with a short talking motion while the line is shown, lasting about as long as the line takes to say (about 14 characters per second).
 
@@ -161,3 +162,19 @@ Under **What Miku watches** there is a **Map** dropdown (Auto-detect from screen
 - Source: the in-game callout list served by the community API https://valorant-api.com/v1/maps (`callouts[].regionName` and `location`, plus each map's `xMultiplier`, `yMultiplier`, `xScalarToAdd`, `yScalarToAdd`). These are the names the game shows for pings and callouts, which match common community names. No names or positions were invented.
 - Conversion: game coordinates were turned into minimap coordinates with `u = y * xMultiplier + xScalarToAdd`, `v = x * yMultiplier + yScalarToAdd`, then rotated 90 degrees counter-clockwise, `(x, y) = (v, 1 - u)`, because the in-game minimap draws the map image that way. The rotation was checked against an in-game Ascent minimap, and the unrotated placement was checked by overlaying the anchors on each map's `displayIcon`.
 - Uncertainty: the orientation was verified on Ascent only; the other maps assume the same rotation. Summit is included as listed by the API; its orientation was not checked separately.
+
+## Miku's voice (Fish Audio)
+
+With "Speak lines aloud" on, Miku says the line she is showing (local reactions, AI lines, chat answers and typed or manual lines) in the Fish Audio voice "Hatsune Miku (Text To Speech)". This is a community voice from Fish Audio's library, not an official Crypton voice, so keep it to personal use.
+
+Setup:
+
+1. Copy `.env.example` to `.env.local` (git-ignored) and set `FISH_AUDIO_API_KEY=your-key`, or set `FISH_AUDIO_API_KEY` in the environment before starting the app.
+2. Restart the web app or the desktop app, then tick **Speak lines aloud** (web page) or turn it on in the desktop tray menu.
+
+How it works:
+
+- The key stays on the server. The web page sends the line to the local route `/api/tts`, which calls Fish Audio (model `s3-pro-free`, falling back to `s3-pro` if that is rejected) and returns MP3 audio. `/api/tts` only answers requests to localhost. The desktop app's main process calls Fish Audio itself and passes only the MP3 bytes to the desktop window.
+- If no key is set, Fish Audio fails, or the browser blocks playback, Miku uses the browser or system speech synthesis voice as before.
+- On the desktop, the Fish Audio audio is played through the lip sync module, which measures its sound level, so her mouth moves with the voice.
+- The web page and the desktop Miku each have their own "Speak lines aloud" switch and do not coordinate. If both are on while both are open, a line can be spoken twice.

@@ -4,6 +4,8 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('mikuHost', {
   avatar: () => ipcRenderer.invoke('miku:avatar'),
+  // MP3 bytes for a line in the Fish Audio Miku voice, made by the main process (which holds the key).
+  tts: (text) => ipcRenderer.invoke('miku:tts', typeof text === 'string' ? text.slice(0, 400) : ''),
   avatarActive: (name) => ipcRenderer.send('miku:avatar-active', name),
   avatarFailed: (variant) => ipcRenderer.invoke('miku:avatar-failed', variant),
   ready: (info) => ipcRenderer.send('miku:ready', info),

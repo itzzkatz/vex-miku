@@ -10,6 +10,7 @@ import { vexReply } from "../lib/vex-reply.js";
 import { companionLibrary } from "../lib/companion-library.jsx";
 import { frameFromImageUrl, useScreenWatcher } from "../lib/use-screen-watcher.js";
 import { useMic } from "../lib/use-mic.js";
+import { speakLine, stopSpeaking } from "../lib/speech-player.js";
 import VexModel from "./vex-model.jsx";
 import { MAP_NAMES } from "../lib/perception/callouts.js";
 
@@ -32,7 +33,7 @@ export default function VexWeb() {
   const [playerName, setPlayerName] = useState("");
   const [speak, setSpeak] = useState(false);
   const [useAi, setUseAi] = useState(true);
-  const [current, setCurrent] = useState({ key: "idle", reply: vexReply("Hey good boy! Share your Valorant screen and I'll watch the kill feed, minimap and banners with you."), label: "Miku", source: "manual", emote: "idle", id: 0 });
+  const [current, setCurrent] = useState({ key: "idle", reply: vexReply("Hey bestie! Share your Valorant screen and I'll watch the kill feed, minimap and banners with you."), label: "Miku", source: "manual", emote: "idle", id: 0 });
   const [emotion, setEmotion] = useState("idle");
   const [reactKey, setReactKey] = useState(0);
   const [log, setLog] = useState([]);
@@ -109,16 +110,12 @@ export default function VexWeb() {
     setDebug(new URLSearchParams(window.location.search).has("debug"));
   }, []);
 
+  // Fish Audio (Miku voice) through /api/tts, falling back to browser speech synthesis.
   const say = useCallback((text) => {
-    if (!speakRef.current || !window.speechSynthesis) return;
-    try {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.rate = 1.05;
-      utterance.pitch = 1.35;
-      window.speechSynthesis.speak(utterance);
-    } catch { /* ignore */ }
+    if (!speakRef.current || !text) return;
+    void speakLine(text);
   }, []);
+  useEffect(() => { if (!speak) stopSpeaking(); }, [speak]);
 
   const show = useCallback((event) => {
     const id = ++idRef.current;
@@ -147,7 +144,12 @@ export default function VexWeb() {
         setCurrent((cur) => (cur.id === id ? { ...cur, reply: fresh, text: spokenTextFromReply(fresh), ai: true } : cur));
         setLog((prev) => prev.map((item) => (item.id === id ? { ...item, reply: fresh, text: spokenTextFromReply(fresh), ai: true } : item)));
         setAiState("");
-        if (shownId.current === id) toDesktop({ ...entry, text: spokenTextFromReply(fresh), reply: fresh });
+        if (shownId.current === id) {
+          toDesktop({ ...entry, text: spokenTextFromReply(fresh), reply: fresh });
+          // The AI line replaced the local one on screen, so say the line that is now shown.
+          const aiText = spokenTextFromReply(fresh);
+          if (aiText && aiText !== entry.text) say(aiText);
+        }
       }).catch(() => setAiState("AI lines unavailable, using local lines"));
     }
   }, [say, toDesktop]);
@@ -244,6 +246,7 @@ export default function VexWeb() {
     } catch {
       const reply = vexReply(localLine({ key: "voice-chat", text }, tone));
       setCurrent({ id, key: "chat", reply, text: spokenTextFromReply(reply), label: "Miku replies", source: "chat", at: Date.now() });
+      say(spokenTextFromReply(reply));
       toDesktop({ text: spokenTextFromReply(reply), reply, source: "chat", emote: "listening", label: "Miku replies", key: "chat" });
     }
     setEmotion("idle");

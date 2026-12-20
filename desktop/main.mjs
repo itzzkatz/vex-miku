@@ -14,6 +14,7 @@ import { startControlServer } from './vendor/echan/server.mjs';
 import { bridgeInfoPath, dataDir, endpointPath } from './paths.mjs';
 import { normalizeReaction } from './reactions.mjs';
 import { createWebHost } from './web-host.mjs';
+import { fishTts, readFishKey } from '../src/lib/fish-tts.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -131,6 +132,21 @@ ipcMain.on('miku:avatar-active', (event, name) => {
 
 const fromWindow = (event) => win !== null && event.sender === win.webContents;
 
+// Fish Audio voice. The main process calls Fish Audio and returns only MP3 bytes, so the
+// desktop window never sees FISH_AUDIO_API_KEY (from the environment or .env.local).
+let fishWarned = false;
+ipcMain.handle('miku:tts', async (event, text) => {
+  if (!fromWindow(event) || !store.speak) return { ok: false, error: 'speech off' };
+  const apiKey = readFishKey(ROOT);
+  if (!apiKey) return { ok: false, error: 'Fish Audio key not configured' };
+  const result = await fishTts(text, { apiKey });
+  if (!result.ok) {
+    if (!fishWarned) { fishWarned = true; console.warn('Fish Audio voice unavailable (' + result.error + '); using the system voice.'); }
+    return { ok: false, error: result.error };
+  }
+  return { ok: true, audio: new Uint8Array(result.audio), model: result.model };
+});
+
 ipcMain.on('miku:ready', (event, info) => {
   if (!fromWindow(event)) return;
   ready = Boolean(info?.ok);
@@ -216,7 +232,7 @@ function menuTemplate() {
       },
     },
     { type: 'separator' },
-    { label: 'Test reaction', click: () => deliver(normalizeReaction({ text: 'Hi good boy! Desktop Miku is here.', emote: 'happy', source: 'manual', label: 'Test' })) },
+    { label: 'Test reaction', click: () => deliver(normalizeReaction({ text: 'Hi bestie! Desktop Miku is here.', emote: 'happy', source: 'manual', label: 'Test' })) },
     { type: 'separator' },
     {
       label: 'Avatar',
