@@ -1,0 +1,21 @@
+/* Desktop Miku layout on top of echan's dialogue box styles. */
+#stage { cursor: default; }
+#bubble { pointer-events: none; }
+#bubble .bubble-label {
+  display: block;
+  font: 600 1.5vh/1.2 'Segoe UI', system-ui, sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: #c2477f;
+  margin-bottom: 0.4vh;
+}
+#bubble .bubble-detail {
+  display: block;
+  margin-top: 0.5vh;
+  font: 1.6vh/1.3 'Segoe UI', system-ui, sans-serif;
+  color: #8a5a7c;
+}
+#bubble[data-emote='alert'] { border-color: #ff7a8a; }
+#bubble[data-emote='sad'] { border-color: #b9b3d9; }
+#bubble[data-emote='happy'], #bubble[data-emote='hype'] { border-color: #5fd6c8; }
+#bubble[data-emote='listening'] { border-color: #f2a7cf; }

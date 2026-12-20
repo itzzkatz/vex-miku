@@ -1,0 +1,263 @@
+// Miku Help desktop: a transparent, frameless, always-on-top window that shows the 3D Miku and a
+// dialogue box over other apps. Window, tray, drag, resize, click-through and the local control
+// endpoint follow echan (https://github.com/shino369/echan, MIT, Copyright (c) 2026 shino369);
+// see vendor/echan/LICENSE. The Live2D renderer is replaced by our Three.js Miku.
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { BrowserWindow, Menu, Tray, app, ipcMain, nativeImage, screen } from 'electron';
+import { clampScale, placeWindow, resizeAnchored, windowSize } from './vendor/echan/geometry.mjs';
+import { ensureAuthToken } from './vendor/echan/auth.mjs';
+import { startControlServer } from './vendor/echan/server.mjs';
+import { bridgeInfoPath, dataDir, endpointPath } from './paths.mjs';
+import { normalizeReaction } from './reactions.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.join(HERE, '..');
+const DATA = dataDir();
+const STATE = path.join(DATA, 'state.json');
+
+
+function loadState() {
+  try { return JSON.parse(readFileSync(STATE, 'utf8')); } catch { return {}; }
+}
+const store = { scale: 1, locked: false, clickThrough: false, bubble: true, speak: false, ...loadState() };
+store.scale = clampScale(store.scale);
+let saveTimer;
+function persist() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try { mkdirSync(DATA, { recursive: true }); writeFileSync(STATE, JSON.stringify(store, null, 2)); } catch { /* ignore */ }
+  }, 300);
+}
+
+let win = null;
+let tray = null;
+let ready = false;
+const queue = [];
+
+function sendSettings() {
+  win?.webContents.send('miku:settings', { bubble: store.bubble, speak: store.speak });
+}
+
+function deliver(reaction) {
+  if (!ready || !win || win.isDestroyed()) {
+    queue.push(reaction);
+    return;
+  }
+  if (!win.isVisible()) win.showInactive();
+  win.webContents.send('miku:reaction', reaction);
+}
+
+// Keep the window above fullscreen-ish apps: re-assert on top periodically.
+function keepOnTop() {
+  if (!win || win.isDestroyed()) return;
+  win.setAlwaysOnTop(true, 'screen-saver');
+  if (process.platform === 'darwin') win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+}
+
+async function createWindow() {
+  const primary = screen.getPrimaryDisplay().workArea;
+  const bounds = placeWindow(store.window, screen.getAllDisplays().map((d) => d.workArea), primary, store.scale);
+  win = new BrowserWindow({
+    ...bounds,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    hasShadow: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    focusable: true,
+    show: false,
+    title: 'Miku Help desktop',
+    backgroundColor: '#00000000',
+    webPreferences: {
+      preload: path.join(HERE, 'preload.cjs'),
+      contextIsolation: true,
+      sandbox: true,
+      nodeIntegration: false,
+      backgroundThrottling: false,
+    },
+  });
+  keepOnTop();
+  win.setIgnoreMouseEvents(true, { forward: true });
+  win.once('ready-to-show', () => win.showInactive());
+  win.on('moved', () => {
+    if (!win) return;
+    const [x, y] = win.getPosition();
+    store.window = { x, y };
+    persist();
+  });
+  win.on('closed', () => { win = null; });
+  await win.loadFile(path.join(HERE, 'renderer', 'index.html'));
+  setInterval(keepOnTop, 4000).unref();
+}
+
+// ---- renderer messages ----
+const fromWindow = (event) => win !== null && event.sender === win.webContents;
+
+ipcMain.on('miku:ready', (event, info) => {
+  if (!fromWindow(event)) return;
+  ready = Boolean(info?.ok);
+  sendSettings();
+  while (queue.length) deliver(queue.shift());
+});
+
+let over = false;
+function updateMouse() {
+  win?.setIgnoreMouseEvents(store.clickThrough || !over, { forward: true });
+}
+ipcMain.on('pointer:over', (event, value) => {
+  if (!fromWindow(event)) return;
+  over = value === true;
+  updateMouse();
+});
+
+let dragTimer;
+ipcMain.on('drag:start', (event) => {
+  if (!fromWindow(event) || !win || store.locked) return;
+  const start = screen.getCursorScreenPoint();
+  const [x, y] = win.getPosition();
+  clearInterval(dragTimer);
+  dragTimer = setInterval(() => {
+    if (!win) return;
+    const p = screen.getCursorScreenPoint();
+    win.setBounds({ x: x + p.x - start.x, y: y + p.y - start.y, ...windowSize(store.scale) });
+  }, 16);
+});
+function stopDrag() {
+  clearInterval(dragTimer);
+  dragTimer = undefined;
+}
+ipcMain.on('drag:end', (event) => {
+  if (!fromWindow(event) || !win) return;
+  stopDrag();
+  const [x, y] = win.getPosition();
+  store.window = { x, y };
+  persist();
+});
+
+function setScale(scale) {
+  if (!win) return;
+  const next = clampScale(scale);
+  const [x, y] = win.getPosition();
+  const bounds = resizeAnchored({ x, y, ...windowSize(store.scale) }, next);
+  store.scale = next;
+  if (process.platform === 'win32') win.setResizable(true);
+  win.setBounds(bounds);
+  if (process.platform === 'win32') win.setResizable(false);
+  persist();
+  buildTray();
+}
+ipcMain.on('window:scale', (event, direction) => {
+  if (fromWindow(event) && typeof direction === 'number') setScale(store.scale + 0.1 * Math.sign(direction));
+});
+ipcMain.on('window:menu', (event) => {
+  if (fromWindow(event)) Menu.buildFromTemplate(menuTemplate()).popup();
+});
+
+function menuTemplate() {
+  return [
+    { label: win?.isVisible() ? 'Hide Miku' : 'Show Miku', click: () => { if (win?.isVisible()) win.hide(); else win?.showInactive(); buildTray(); } },
+    { label: 'Dialogue box', type: 'checkbox', checked: store.bubble, click: () => { store.bubble = !store.bubble; sendSettings(); persist(); buildTray(); } },
+    { label: 'Speak lines aloud', type: 'checkbox', checked: store.speak, click: () => { store.speak = !store.speak; sendSettings(); persist(); buildTray(); } },
+    {
+      label: 'Size',
+      submenu: [0.5, 0.75, 1, 1.25, 1.5, 2].map((s) => ({ label: `${Math.round(s * 100)}%`, type: 'radio', checked: Math.abs(store.scale - s) < 0.01, click: () => setScale(s) })),
+    },
+    { type: 'separator' },
+    { label: 'Lock position', type: 'checkbox', checked: store.locked, click: () => { store.locked = !store.locked; persist(); buildTray(); } },
+    { label: 'Always click through', type: 'checkbox', checked: store.clickThrough, click: () => { store.clickThrough = !store.clickThrough; updateMouse(); persist(); buildTray(); } },
+    {
+      label: 'Reset position',
+      click: () => {
+        delete store.window;
+        const primary = screen.getPrimaryDisplay().workArea;
+        win?.setBounds(placeWindow(undefined, [primary], primary, store.scale));
+        persist();
+      },
+    },
+    { type: 'separator' },
+    { label: 'Test reaction', click: () => deliver(normalizeReaction({ text: 'Hi good boy! Desktop Miku is here.', emote: 'happy', source: 'manual', label: 'Test' })) },
+    { label: 'Quit Miku desktop', click: () => app.quit() },
+  ];
+}
+
+function buildTray() {
+  if (!tray) return;
+  tray.setContextMenu(Menu.buildFromTemplate(menuTemplate()));
+}
+
+function createTray() {
+  try {
+    const icon = nativeImage.createFromPath(path.join(ROOT, 'public', 'vex-portrait.svg')).resize({ width: 22, height: 22 });
+    tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
+    tray.setToolTip('Miku Help desktop');
+    buildTray();
+  } catch (error) {
+    console.warn('Tray unavailable:', error?.message ?? error);
+  }
+}
+
+// ---- local control endpoint (echan protocol subset) ----
+let control = null;
+let lastReaction = null;
+let reactionCount = 0;
+
+async function startServer() {
+  mkdirSync(DATA, { recursive: true });
+  const token = ensureAuthToken(DATA);
+  const socketPath = endpointPath({ token });
+  const unsupported = async () => { throw new Error('not supported by Miku Help desktop'); };
+  control = await startControlServer({
+    socketPath,
+    token,
+    handlers: {
+      health: async () => ({ ok: true, app: 'miku-help-desktop', ready, reactions: reactionCount }),
+      state: async () => ({ ok: true, ready, visible: Boolean(win?.isVisible()), lastReaction }),
+      rig: unsupported,
+      cues: unsupported,
+      snapshot: async () => {
+        if (!win) throw new Error('no window');
+        return (await win.webContents.capturePage()).toPNG();
+      },
+      command: async (body) => {
+        const reaction = normalizeReaction(body?.reaction ?? body);
+        if (!reaction) throw new Error('reaction needs a text');
+        reactionCount++;
+        lastReaction = { ...reaction, at: Date.now() };
+        deliver(reaction);
+        return { ok: true, reaction };
+      },
+      chunk: unsupported,
+      model: unsupported,
+      audio: unsupported,
+      quit: async () => { setTimeout(() => app.quit(), 50); return { ok: true }; },
+    },
+  });
+  writeFileSync(bridgeInfoPath(), JSON.stringify({ endpoint: socketPath, tokenFile: path.join(DATA, 'auth.token'), pid: process.pid }, null, 2), { mode: 0o600 });
+  console.log(`Miku Help desktop listening on ${socketPath}`);
+}
+
+function cleanup() {
+  try { rmSync(bridgeInfoPath(), { force: true }); } catch { /* ignore */ }
+}
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.setPath('userData', path.join(DATA, 'electron'));
+  app.whenReady().then(async () => {
+    if (process.platform === 'darwin') app.dock?.hide();
+    await startServer();
+    await createWindow();
+    createTray();
+  }).catch((error) => {
+    console.error('Miku Help desktop could not start:', error);
+    app.exit(1);
+  });
+  app.on('window-all-closed', () => app.quit());
+  app.on('will-quit', cleanup);
+}
+
+

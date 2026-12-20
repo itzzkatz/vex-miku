@@ -12,7 +12,8 @@
     "prebuild": "npm run generate:ui",
     "build": "next build",
     "test": "node --test",
-    "start": "next start --hostname 0.0.0.0"
+    "start": "next start --hostname 0.0.0.0",
+    "desktop": "electron desktop/main.mjs"
   },
   "dependencies": {
     "@openuidev/lang-core": "1.3.0",
@@ -26,6 +27,7 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@openuidev/cli": "0.6.5"
+    "@openuidev/cli": "0.6.5",
+    "electron": "^39.8.10"
   }
 }

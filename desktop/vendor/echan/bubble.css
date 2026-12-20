@@ -1,0 +1,108 @@
+/* Vendored from echan src/renderer/style.css (MIT, Copyright (c) 2026 shino369). See ./LICENSE. */
+html,
+body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+}
+
+/* The avatar area: 9:16 at the bottom right (360 x 640 of a 480 x 760 window at scale 1). The
+   space above and to the left holds the dialogue box. */
+#stage {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 75vw;
+  height: 84.21vh;
+}
+
+/* Yusei Magic (SIL OFL 1.1, fonts/OFL.txt): a hand-lettered marker font for her lines. */
+@font-face {
+  font-family: 'Yusei Magic';
+  src: url('fonts/YuseiMagic-Regular.ttf') format('truetype');
+  font-display: swap;
+}
+
+/* Just above her ahoge, never over her (a gap for nods). It grows up and to the left by default;
+   the renderer moves it horizontally and shrinks its text to stay on screen, keeping its tail
+   pointed down at the middle of her head (about x = 60 % of the window). */
+#bubble {
+  position: absolute;
+  right: 26vw;
+  bottom: 86.5vh;
+  /* Up to the window's left edge, so long lines wrap less and three lines fit above her. */
+  max-width: 72vw;
+  padding: 1.2vh 3.2vw;
+  border-radius: 3.2vh;
+  /* A little see-through, so the desktop shows behind her line. */
+  background: rgb(255 248 252 / 0.8);
+  color: #4a2e5c;
+  font:
+    2.35vh/1.38 'Yusei Magic',
+    'Hiragino Maru Gothic ProN',
+    'Yu Gothic UI',
+    system-ui,
+    sans-serif;
+  letter-spacing: 0.02em;
+  box-shadow:
+    0 0.5vh 1.8vh rgb(200 90 160 / 0.25),
+    inset 0 0 0 0.25vh rgb(255 255 255 / 0.55);
+  border: 0.3vh solid #f2a7cf;
+  pointer-events: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+  z-index: 1;
+}
+
+/* A small heart on the bottom-left corner (the top has no room for it in a full box). */
+#bubble::before {
+  content: '♡';
+  position: absolute;
+  bottom: -1.5vh;
+  left: 2.4vw;
+  color: #f07fb9;
+  font-size: 2.6vh;
+  line-height: 1;
+  text-shadow: 0 0 0.4vh rgb(255 255 255 / 0.9);
+}
+
+/* The tail points down at her head; --tail-x is its centre from the padding box's left edge. */
+#bubble::after {
+  content: '';
+  position: absolute;
+  right: auto;
+  left: calc(var(--tail-x, calc(100% - 13vw - 0.9vh)) - 0.9vh);
+  bottom: -1.5vh;
+  border: 0.9vh solid transparent;
+  border-top: 1.3vh solid #f2a7cf;
+}
+
+/* Below her head the tail sits on top and points up. */
+#bubble.below::after {
+  bottom: auto;
+  top: -1.5vh;
+  border-top: 0.9vh solid transparent;
+  border-bottom: 1.3vh solid #f2a7cf;
+}
+
+#bubble[hidden],
+#error[hidden] {
+  display: none;
+}
+
+#error {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 8px;
+  padding: 8px;
+  border-radius: 8px;
+  background: rgb(255 255 255 / 0.92);
+  color: #a00;
+  font:
+    13px system-ui,
+    sans-serif;
+}

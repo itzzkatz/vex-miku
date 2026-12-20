@@ -7,7 +7,7 @@ Vex is a browser app for desktop Chrome or Edge. You share your Valorant window 
 - **HUD banners** (upper center): spike planted, spike defused, clutch, ace, round won/lost, victory/defeat.
 - **Your mic** (opt-in): what you say (browser speech recognition) and how you sound (shouting, excitement, long silence).
 
-It is a pure web app. There is no desktop build, no game memory reading and no injection. Optionally pop Miku out into a floating Picture-in-Picture panel that stays above other windows (use Borderless or Windowed Fullscreen in Valorant).
+The web app itself reads no game memory and injects nothing. An optional **desktop Miku** (see below) puts the same 3D Miku in a transparent, always-on-top window over your desktop and other apps. Optionally pop Miku out into a floating Picture-in-Picture panel that stays above other windows (use Borderless or Windowed Fullscreen in Valorant).
 
 ## How perception works
 
@@ -43,9 +43,67 @@ Reactions show as speech bubbles, and Miku's 3D model moves to match: happy boun
 
 Screen sharing and microphone need a secure context: `localhost` or HTTPS.
 
+## Desktop Miku (always on top of your apps)
+
+The desktop Miku is a small Electron app in `desktop/`. It opens a frameless, transparent, always-on-top window with the 3D Miku (`public/hatsune_miku.glb`, drawn with Three.js) and a dialogue box. It reuses parts of [echan](https://github.com/shino369/echan) (MIT, Copyright (c) 2026 shino369): the local control server, its per-user socket/named pipe and auth token, the dialogue box look and the window geometry. The code is vendored in `desktop/vendor/echan/` with echan's `LICENSE`. echan draws a Live2D character; here the renderer is our own Three.js Miku, so no Live2D model is needed. The E-chan model and artwork are not included and must not be added (they are personal-use only).
+
+How it connects:
+
+1. The desktop app listens only on a local endpoint: the named pipe `\\.\pipe\miku-help-<user>` on Windows, or `~/.config/miku-help-desktop/control.sock` on Linux/macOS. Every request needs the bearer token in `auth.token` in the same data folder (`%APPDATA%\miku-help-desktop` on Windows). It does not open a TCP port.
+2. The desktop app writes `bridge.json` (endpoint path and token file path, no token) so the web app's server can find it.
+3. When the web app shows a reaction (kill feed, minimap, HUD banner, mic, manual buttons or a typed chat reply), the page posts the line, source, emote, label and detail to `/api/desktop` on its own local Next.js server. That route only answers requests to `localhost`/`127.0.0.1`, and forwards the reaction to the desktop endpoint with the token. The browser never sees the token.
+4. The desktop Miku shows the line in her dialogue box with the source label (for example "YOUR ELIMINATION") and the detail (for example "You → Debug Bot"), and plays the matching emote. The line hides after about 7 seconds.
+5. If a fresh AI line replaces the local line in the web app, the new line is sent to the desktop too.
+
+The web app shows a **Desktop Miku connected** pill when the desktop app is running, and has a **Send reactions to desktop Miku** checkbox to pause forwarding.
+
+Desktop controls: drag Miku by her body (unless locked), scroll the wheel over her to resize, right-click her for the menu. The tray icon menu has Hide/Show, Dialogue box, Speak lines aloud, Size, Lock position, Always click through, Reset position, Test reaction and Quit. Empty (transparent) pixels let clicks through to the app underneath.
+
+Screen sharing and the mic stay in the browser app. They already work there with the browser's permission prompts, the OCR and mic code is tested there, and moving them into Electron would mean rebuilding capture and permissions without improving detection. The desktop app only displays Miku and her lines.
+
+### Run on Windows
+
+1. Install [Node.js](https://nodejs.org/) 22 or newer (24 is fine).
+2. Open PowerShell in the project folder and install dependencies (this also downloads Electron):
+
+   ```powershell
+   npm install
+   ```
+
+3. Start the desktop Miku in its own terminal:
+
+   ```powershell
+   npm run desktop
+   ```
+
+   Miku appears at the bottom right of the screen, above other windows. Leave this terminal open.
+4. Start the web app in a second terminal:
+
+   ```powershell
+   npm run dev
+   ```
+
+   (or `npm run build` then `npm start`).
+5. Open http://localhost:3000 in desktop Chrome or Edge. The pill under Miku should say **Desktop Miku connected**.
+6. Enter your kill-feed name if you want, click **Share Valorant screen**, pick the VALORANT window or your monitor, and turn the mic on if you want voice reactions. Each reaction now also appears in the desktop Miku's dialogue box, on top of your other apps.
+7. In Valorant, set **Settings > Video > General > Display Mode** to **Windowed Fullscreen** (Borderless). Exclusive Fullscreen can cover always-on-top windows.
+
+To try it without playing, open http://localhost:3000/?debug=1 and use the simulation buttons.
+
+To stop: close the web app terminal with Ctrl+C, and quit the desktop Miku from its tray menu (**Quit Miku desktop**).
+
+Optional environment variable: `MIKU_DESKTOP_HOME` moves the desktop data folder (token, `bridge.json`, saved position and size).
+
+### Desktop limitations
+
+- Exclusive fullscreen games can draw over always-on-top windows; use Windowed Fullscreen / Borderless in Valorant.
+- The bridge only works when the web app runs on the same computer as the desktop Miku and is opened via localhost. A deployed copy of the web app cannot reach your desktop.
+- The desktop dialogue box shows plain text extracted from the OpenUI reply; the OpenUI rendering stays in the web app.
+- The desktop Miku does not lip sync to audio and does not capture the screen or mic itself.
+
 ## Test and debug
 
-- `npm test` runs unit tests for kill-feed row detection, name matching, event classification, dedupe/multikill streaks, minimap spots, banners, and mic/voice logic.
+- `npm test` runs unit tests for the desktop bridge and reaction validation, plus for kill-feed row detection, name matching, event classification, dedupe/multikill streaks, minimap spots, banners, and mic/voice logic.
 - Open `http://localhost:3000/?debug=1` for simulation buttons (kill, death, triple kill, minimap spot, mic phrases, spike planted) and a **Sample frame(s)** file picker that runs the real perception pipeline on screenshots.
 
 ## Limitations

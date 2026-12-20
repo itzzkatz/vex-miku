@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'sha256-0euM7AqlTp1KYgfBgSmU7q1zmX7kfFmMygbmidxIMXE='; style-src 'self'; img-src 'self' data: blob:; connect-src 'self' blob:; font-src 'self'; media-src 'self' blob: data:; worker-src 'self' blob:;" />
+    <title>Miku Help desktop</title>
+    <script type="importmap">
+      { "imports": { "three": "../../node_modules/three/build/three.module.js", "three/addons/": "../../node_modules/three/examples/jsm/" } }
+    </script>
+    <link rel="stylesheet" href="../vendor/echan/bubble.css" />
+    <link rel="stylesheet" href="miku.css" />
+  </head>
+  <body>
+    <div id="bubble" hidden></div>
+    <div id="tag" hidden></div>
+    <canvas id="stage"></canvas>
+    <p id="error" hidden></p>
+    <script type="module" src="miku-desktop.js"></script>
+  </body>
+</html>

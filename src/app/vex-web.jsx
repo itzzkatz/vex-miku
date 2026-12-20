@@ -40,6 +40,8 @@ export default function VexWeb() {
   const [canShare, setCanShare] = useState(false);
   const [debug, setDebug] = useState(false);
   const [stats, setStats] = useState(null);
+  const [desktop, setDesktop] = useState("checking"); // checking | connected | off
+  const [desktopOn, setDesktopOn] = useState(true);
   const [typed, setTyped] = useState("");
   const [aiState, setAiState] = useState("");
   const queue = useRef([]);
@@ -52,6 +54,37 @@ export default function VexWeb() {
   const pipRef = useRef(null);
   const idRef = useRef(0);
   const idleTimer = useRef(0);
+  const desktopRef = useRef({ connected: false, on: true });
+  const shownId = useRef(0);
+  useEffect(() => { desktopRef.current.on = desktopOn; }, [desktopOn]);
+
+  // Desktop Miku: poll the local bridge for the Electron desktop app.
+  useEffect(() => {
+    let alive = true;
+    const check = async () => {
+      let connected = false;
+      try {
+        const res = await fetch("/api/desktop", { cache: "no-store" });
+        connected = res.ok && Boolean((await res.json()).connected);
+      } catch { connected = false; }
+      if (!alive) return;
+      desktopRef.current.connected = connected;
+      setDesktop(connected ? "connected" : "off");
+    };
+    void check();
+    const timer = window.setInterval(check, 5000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, []);
+
+  const toDesktop = useCallback((line) => {
+    const { connected, on } = desktopRef.current;
+    if (!connected || !on || !line?.text || line.text === "…") return;
+    fetch("/api/desktop", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ text: line.text, source: line.source, emote: line.emote, label: line.label, detail: line.detail || "", key: line.key, seconds: 7 }),
+    }).then((res) => { if (res.status === 503) { desktopRef.current.connected = false; setDesktop("off"); } }).catch(() => {});
+  }, []);
   useEffect(() => { toneRef.current = tone; speakRef.current = speak; aiRef.current = useAi; nameRef.current = playerName; });
 
   useEffect(() => {
@@ -73,6 +106,7 @@ export default function VexWeb() {
 
   const show = useCallback((event) => {
     const id = ++idRef.current;
+    shownId.current = id;
     const reply = localOpenUiReply(event, localLine(event, toneRef.current));
     const emote = EMOTES[event.streak >= 2 && (event.key === "kill" || event.key === "ally-kill") ? "multikill" : event.key] || "idle";
     const entry = { id, key: event.key, reply, text: spokenTextFromReply(reply), label: labelFor(event), source: event.source, emote, detail: event.detail || "", at: Date.now(), ai: false };
@@ -83,6 +117,7 @@ export default function VexWeb() {
     showingUntil.current = Date.now() + HOLD_MS;
     currentPriority.current = priority(event);
     say(spokenTextFromReply(reply));
+    toDesktop(entry);
     window.clearTimeout(idleTimer.current);
     idleTimer.current = window.setTimeout(() => { setEmotion("idle"); currentPriority.current = 0; }, HOLD_MS);
 
@@ -96,9 +131,10 @@ export default function VexWeb() {
         setCurrent((cur) => (cur.id === id ? { ...cur, reply: fresh, text: spokenTextFromReply(fresh), ai: true } : cur));
         setLog((prev) => prev.map((item) => (item.id === id ? { ...item, reply: fresh, text: spokenTextFromReply(fresh), ai: true } : item)));
         setAiState("");
+        if (shownId.current === id) toDesktop({ ...entry, text: spokenTextFromReply(fresh) });
       }).catch(() => setAiState("AI lines unavailable, using local lines"));
     }
-  }, [say]);
+  }, [say, toDesktop]);
 
   const drain = useCallback(() => {
     if (!queue.current.length) return;
@@ -170,6 +206,7 @@ export default function VexWeb() {
 
   async function replyToText(text) {
     const id = ++idRef.current;
+    shownId.current = id;
     setEmotion("listening");
     setCurrent({ id, key: "chat", reply: vexReply("One sec bestie, I'm listening…"), text: "…", label: "Miku replies", source: "chat", at: Date.now() });
     try {
@@ -177,9 +214,11 @@ export default function VexWeb() {
       const reply = isRenderableReply(raw) ? normalizeReply(raw) : vexReply(localLine({ key: "voice-chat", text }, tone));
       setCurrent({ id, key: "chat", reply, text: spokenTextFromReply(reply), label: "Miku replies", source: "chat", at: Date.now() });
       say(spokenTextFromReply(reply));
+      toDesktop({ text: spokenTextFromReply(reply), source: "chat", emote: "listening", label: "Miku replies", key: "chat" });
     } catch {
       const reply = vexReply(localLine({ key: "voice-chat", text }, tone));
       setCurrent({ id, key: "chat", reply, text: spokenTextFromReply(reply), label: "Miku replies", source: "chat", at: Date.now() });
+      toDesktop({ text: spokenTextFromReply(reply), source: "chat", emote: "listening", label: "Miku replies", key: "chat" });
     }
     setEmotion("idle");
   }
@@ -230,6 +269,7 @@ export default function VexWeb() {
       <div className="vw-status-row">
         <span className="vw-pill" data-on={watching}><i />{watching ? "Watching screen" : "Screen off"}</span>
         <span className="vw-pill vw-pill--mic" data-on={micOn} data-testid="mic-pill"><i />{micOn ? "Mic on" : "Mic off"}</span>
+        <span className="vw-pill" data-on={desktop === "connected" && desktopOn} data-testid="desktop-pill"><i />{desktop === "connected" ? (desktopOn ? "Desktop Miku connected" : "Desktop Miku paused") : "Desktop Miku off"}</span>
       </div>
     </div>
   );
@@ -293,6 +333,10 @@ export default function VexWeb() {
               <label className="vw-toggle"><input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} /> Fresh AI lines</label>
             </div>
             {aiState && <p className="vw-muted">{aiState}</p>}
+            <div className="vw-row">
+              <label className="vw-toggle"><input type="checkbox" checked={desktopOn} onChange={(e) => setDesktopOn(e.target.checked)} /> Send reactions to desktop Miku</label>
+              <span className="vw-muted" data-testid="desktop-status">{desktop === "connected" ? "Desktop Miku is running on this computer." : "Desktop Miku not detected. Start it with npm run desktop."}</span>
+            </div>
             <div className="vw-row">
               <button type="button" className="vw-btn" onClick={() => manual("win")}>We won</button>
               <button type="button" className="vw-btn" onClick={() => manual("loss")}>Rough round</button>
