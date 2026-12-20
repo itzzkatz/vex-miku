@@ -107,3 +107,5 @@ input[type="text"], input:not([type]), .vw-field input, .vw-row input { padding:
 .vw-log .vex-call > span, .vw-log .vex-spot-kicker { font-size: 10px; color: var(--muted); text-transform: uppercase; }
 .vw-log .vex-spot-row { display: inline-flex; gap: 6px; margin-right: 6px; font-size: 12px; }
 .vw-log .vex-spot-agent { color: #ff98a2; font-weight: 600; }
+
+.vw-select { padding: 7px 10px; border-radius: 9px; border: 1px solid var(--line); background: #0f1522; color: var(--text); font-size: 14px; }

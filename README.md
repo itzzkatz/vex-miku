@@ -139,6 +139,25 @@ Credit shown in the desktop window, the tray **About** box and here: **Hatsune M
 ## Limitations
 
 - Kill-feed reading depends on the feed being visible and on OCR. Unusual fonts, streamer mode, or non-English HUD can cause misses. Team colors assume the default ally teal / enemy red.
-- Minimap spots are approximate positions on the minimap, not map callouts, and the agent is not identified locally.
+- Minimap spots use named callouts (for example "B Long") only when the map is known and "Minimap is fixed (Rotate off)" is checked. Otherwise they fall back to the approximate 3x3 grid spot ("upper left"). The agent is not identified locally.
+- Precise callouts assume the minimap fills the top-left crop with default minimap size and zoom. Changed minimap size or zoom settings shift positions and can name the wrong callout. The app cannot detect a rotating minimap, so untick the fixed-minimap box yourself if Rotate is on.
+- Each callout is one anchor point from the game data, not an area. A marker near the edge between two callouts can be named after the neighbour, and callouts stacked on different floors that share one minimap point are named together (Pearl "Mid Shops / B Club").
+- Map detection reads the map name with OCR from the scoreboard, buy phase header, or loading screen, and needs the same name twice. It only works while that text is visible; pick the map in the Map dropdown otherwise. A detected map is kept until another map name is read twice, so use "Forget detected map" between matches if needed.
 - Regions assume a 16:9-ish HUD layout.
 - The Picture-in-Picture panel floats above windows but does not follow the Valorant window's position.
+
+## Precise minimap callouts
+
+Under **What Miku watches** there is a **Map** dropdown (Auto-detect from screen, or pick a map) and a **Minimap is fixed (Rotate off)** checkbox. Both are remembered in the browser.
+
+- **Map detection:** the local Tesseract OCR reads the top-center band of the frame (scoreboard and buy phase headers), then the whole frame (loading and agent select screens). A map name must be read twice before it is trusted, and it is remembered for the match. One OCR mistake is tolerated for names of 5 or more letters. A manual pick always wins. **Forget detected map** clears it.
+- **Callout mapping:** each red marker position inside the minimap crop, as normalized (nx, ny), is matched to the nearest callout anchor of the known map. The result is used in Miku's local line, in the OpenUI `EnemySpot` location (web and desktop), and in the facts sent to the AI.
+- **Fallback:** the old grid label is used when the map is unknown, when the fixed-minimap box is unticked, or when the marker is far (over 0.16 of the minimap) from every callout.
+
+### Callout data and sources
+
+`src/lib/perception/callout-data.js` holds 13 maps: Ascent, Bind, Haven, Split, Lotus, Sunset, Icebox, Breeze, Fracture, Pearl, Abyss, Corrode and Summit.
+
+- Source: the in-game callout list served by the community API https://valorant-api.com/v1/maps (`callouts[].regionName` and `location`, plus each map's `xMultiplier`, `yMultiplier`, `xScalarToAdd`, `yScalarToAdd`). These are the names the game shows for pings and callouts, which match common community names. No names or positions were invented.
+- Conversion: game coordinates were turned into minimap coordinates with `u = y * xMultiplier + xScalarToAdd`, `v = x * yMultiplier + yScalarToAdd`, then rotated 90 degrees counter-clockwise, `(x, y) = (v, 1 - u)`, because the in-game minimap draws the map image that way. The rotation was checked against an in-game Ascent minimap, and the unrotated placement was checked by overlaying the anchors on each map's `displayIcon`.
+- Uncertainty: the orientation was verified on Ascent only; the other maps assume the same rotation. Summit is included as listed by the API; its orientation was not checked separately.

@@ -11,6 +11,7 @@ import { companionLibrary } from "../lib/companion-library.jsx";
 import { frameFromImageUrl, useScreenWatcher } from "../lib/use-screen-watcher.js";
 import { useMic } from "../lib/use-mic.js";
 import VexModel from "./vex-model.jsx";
+import { MAP_NAMES } from "../lib/perception/callouts.js";
 
 const PRIORITY = {
   ace: 9, multikill: 8, clutch: 8, "match-won": 8, "match-lost": 8, kill: 7, death: 7,
@@ -44,6 +45,21 @@ export default function VexWeb() {
   const [desktopOn, setDesktopOn] = useState(true);
   const [typed, setTyped] = useState("");
   const [aiState, setAiState] = useState("");
+  const [manualMap, setManualMap] = useState("");
+  const [detectedMap, setDetectedMap] = useState("");
+  const [fixedMinimap, setFixedMinimap] = useState(true);
+  const mapSettings = useRef({ manualMap: "", fixedOrientation: true });
+  useEffect(() => { mapSettings.current = { manualMap, fixedOrientation: fixedMinimap }; }, [manualMap, fixedMinimap]);
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem("miku-help-map") || "{}");
+      if (MAP_NAMES.includes(saved.manualMap)) setManualMap(saved.manualMap);
+      if (saved.fixedMinimap === false) setFixedMinimap(false);
+    } catch { /* ignore */ }
+  }, []);
+  useEffect(() => {
+    try { window.localStorage.setItem("miku-help-map", JSON.stringify({ manualMap, fixedMinimap })); } catch { /* ignore */ }
+  }, [manualMap, fixedMinimap]);
   const queue = useRef([]);
   const showingUntil = useRef(0);
   const currentPriority = useRef(0);
@@ -155,10 +171,13 @@ export default function VexWeb() {
     // Collapse several spots in one tick into one reaction.
     const spots = events.filter((e) => e.key === "spot");
     const rest = events.filter((e) => e.key !== "spot");
-    const merged = spots.length ? [{ ...spots[0], where: [...new Set(spots.map((s) => s.where))].join(" and ") }] : [];
+    const merged = spots.length ? [(() => {
+      const where = [...new Set(spots.map((s) => s.where))].join(" and ");
+      return { ...spots[0], where, callout: spots.every((s) => s.precise) ? where : spots[0].callout, precise: spots.every((s) => s.precise) };
+    })()] : [];
     for (const event of [...rest, ...merged]) {
       const detail = event.source === "killfeed" ? `${event.killer || "?"} → ${event.victim || "?"}`
-        : event.source === "minimap" ? `red marker: ${event.where}`
+        : event.source === "minimap" ? `red marker: ${event.where}${event.precise && event.map ? ` (${event.map} callout)` : ""}`
         : event.source === "voice" && event.text ? `“${event.text}”` : "";
       queue.current.push({ ...event, detail, queuedAt: now });
       setLog((prev) => [{ id: `seen-${now}-${Math.random()}`, seen: true, key: event.key, label: labelFor(event), source: event.source, detail, at: now }, ...prev].slice(0, 30));
@@ -167,7 +186,14 @@ export default function VexWeb() {
     drain();
   }, [drain]);
 
-  const watcher = useScreenWatcher({ onEvents: pushEvents, getPlayerName: () => nameRef.current.trim(), onStats: setStats });
+  const watcher = useScreenWatcher({
+    onEvents: pushEvents,
+    getPlayerName: () => nameRef.current.trim(),
+    onStats: setStats,
+    getMapSettings: () => mapSettings.current,
+    onMapDetected: (map) => setDetectedMap(map),
+  });
+  const activeMap = manualMap || detectedMap;
   const mic = useMic({ onVoice: (event) => pushEvents([event]) });
 
   async function togglePip() {
@@ -302,10 +328,25 @@ export default function VexWeb() {
               <span className="vw-muted">{watching ? "Reading kill feed, minimap and banners locally" : "Pick the VALORANT window or your monitor"}</span>
             </div>
             {watcher.ocrState === "loading" && <p className="vw-muted">Loading the local text reader…</p>}
+            <div className="vw-row">
+              <label className="vw-field">Map
+                <select className="vw-select" value={manualMap} onChange={(e) => setManualMap(e.target.value)} data-testid="map-picker" aria-label="Valorant map">
+                  <option value="">Auto-detect from screen</option>
+                  {MAP_NAMES.map((name) => <option key={name} value={name}>{name}</option>)}
+                </select>
+              </label>
+              <label className="vw-toggle"><input type="checkbox" checked={fixedMinimap} onChange={(e) => setFixedMinimap(e.target.checked)} data-testid="fixed-minimap" /> Minimap is fixed (Rotate off)</label>
+            </div>
+            <p className="vw-muted" data-testid="map-status">
+              {activeMap
+                ? `Map: ${activeMap} (${manualMap ? "picked by you" : "read from the screen"}). ${fixedMinimap ? "Enemy markers use callout names." : "Rotating minimap: using approximate spots."}`
+                : "Map: not known yet. Miku reads the map name from the scoreboard or loading screen, or pick it above. Until then, spots are approximate."}
+              {detectedMap && !manualMap && <> <button type="button" className="vw-btn" onClick={() => { watcher.resetDetectedMap(); setDetectedMap(""); }}>Forget detected map</button></>}
+            </p>
             {watcher.error && <p className="vw-error" role="alert">{watcher.error}</p>}
             <ul className="vw-legend">
               <li><b>Kill feed</b> (top right): your kills and deaths, multikills, teammates' and enemies' eliminations.</li>
-              <li><b>Minimap</b> (top left): red enemy markers, with an approximate spot like “upper left”.</li>
+              <li><b>Minimap</b> (top left): red enemy markers, named by the nearest map callout like “B Long” when the map is known, otherwise an approximate spot like “upper left”.</li>
               <li><b>HUD banners</b>: spike planted or defused, clutch, ace, round and match results.</li>
             </ul>
           </div>
@@ -361,7 +402,7 @@ export default function VexWeb() {
                 <button type="button" className="vw-btn" onClick={() => pushEvents([{ key: "spike-planted", source: "banner" }])}>Banner: spike planted</button>
               </div>
               <label className="vw-field">Sample frame(s)<input type="file" accept="image/*" multiple onChange={onSampleFile} data-testid="sample-input" /></label>
-              {stats && <pre className="vw-stats" data-testid="stats">{JSON.stringify({ rows: stats.rows, spots: stats.spots?.map((s) => s.location), bannerText: stats.bannerText }, null, 1)}</pre>}
+              {stats && <pre className="vw-stats" data-testid="stats">{JSON.stringify({ rows: stats.rows, spots: stats.spots?.map((s) => s.location), map: stats.map, mapText: stats.mapText, bannerText: stats.bannerText }, null, 1)}</pre>}
             </div>
           )}
 

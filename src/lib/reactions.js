@@ -125,7 +125,8 @@ export function aiPromptFor(event, tone = "sweet") {
   if (event.source === "killfeed") {
     const who = event.key === "kill" ? "I got an elimination" : event.key === "death" ? "I was eliminated" : event.key === "ally-kill" ? `my teammate ${event.killer || ""} got an elimination` : event.key === "enemy-kill" ? `an enemy eliminated ${event.victim || "a teammate"}` : "someone got an elimination";
     facts.push(`the kill feed showed ${who}${event.streak >= 2 ? `, a ${multikillLabel(event.streak).toLowerCase()} for that killer` : ""}`);
-  } else if (event.source === "minimap") facts.push(`the minimap showed a red enemy marker at ${event.where || "an unclear spot"}${event.agent ? ` (agent ${event.agent})` : ""}`);
+  } else if (event.source === "minimap") if (event.precise && event.callout) facts.push(`the minimap showed a red enemy marker at ${event.callout} on ${event.map || "the current map"} (nearest named callout)${event.agent ? ` (agent ${event.agent})` : ""}`);
+  else facts.push(`the minimap showed a red enemy marker at ${event.where || "an unclear spot"}${event.map ? ` on ${event.map}` : ""} (approximate area of the minimap, not a callout name)${event.agent ? ` (agent ${event.agent})` : ""}`);
   else if (event.source === "banner") facts.push(`the HUD banner showed: ${LABELS[event.key] || event.key}`);
   else if (event.source === "voice") facts.push(event.text ? `I said out loud: "${String(event.text).slice(0, 200)}"` : `my voice sounded like: ${LABELS[event.key] || event.key}`);
   else facts.push(`I pressed the ${event.key} button`);

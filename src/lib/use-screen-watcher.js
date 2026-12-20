@@ -7,6 +7,9 @@ import {
 } from "./perception/hud.js";
 import { classifyFeedRows, createBannerTracker, createEventGate, createSpotTracker } from "./perception/events.js";
 import { loadOcr, ocrImage } from "./perception/ocr-browser.js";
+import { MAP_TEXT_REGIONS, createMapMemory, findMapNameInText, labelSpot } from "./perception/callouts.js";
+
+const MAP_READ_INTERVAL_MS = 3000;
 
 const TICK_MS = 400;
 const BANNER_MIN_INTERVAL_MS = 1100;
@@ -82,7 +85,19 @@ export async function analyzeFrame(frame, { readFeed = true, readBanner = true, 
   return result;
 }
 
-export function useScreenWatcher({ onEvents, getPlayerName, onStats }) {
+// Reads the map name from the screen with OCR. Tries the top-center band first (scoreboard and
+// buy phase headers), then the whole frame (loading and agent select screens).
+async function readMapName(frame) {
+  for (const [index, region] of MAP_TEXT_REGIONS.entries()) {
+    const crop = cropRegion(frame, region);
+    const bin = binarizeForOcr(crop, { x0: 0, y0: 0, x1: crop.width - 1, y1: crop.height - 1 }, { scale: index === 0 ? 2 : 1 });
+    const text = await ocrImage(bin, { block: true }).then((r) => r.text).catch(() => "");
+    if (text && findMapNameInText(text)) return text;
+  }
+  return "";
+}
+
+export function useScreenWatcher({ onEvents, getPlayerName, onStats, getMapSettings, onMapDetected }) {
   const [state, setState] = useState("off");
   const [error, setError] = useState("");
   const [ocrState, setOcrState] = useState("idle");
@@ -90,7 +105,12 @@ export function useScreenWatcher({ onEvents, getPlayerName, onStats }) {
   const cb = useRef(onEvents);
   const nameRef = useRef(getPlayerName);
   const statsRef = useRef(onStats);
-  useEffect(() => { cb.current = onEvents; nameRef.current = getPlayerName; statsRef.current = onStats; });
+  const mapRef = useRef(getMapSettings);
+  const detectedRef = useRef(onMapDetected);
+  useEffect(() => { cb.current = onEvents; nameRef.current = getPlayerName; statsRef.current = onStats; mapRef.current = getMapSettings; detectedRef.current = onMapDetected; });
+  // Map remembered for the match, from OCR. A manual pick in the UI takes priority.
+  const mapMemory = useRef(null);
+  if (!mapMemory.current) mapMemory.current = createMapMemory();
 
   const gate = useRef(null);
   if (!gate.current) gate.current = { events: createEventGate(), spots: createSpotTracker(), banners: createBannerTracker() };
@@ -107,8 +127,31 @@ export function useScreenWatcher({ onEvents, getPlayerName, onStats }) {
     const rows = findFeedRows(feed);
     const spots = findMinimapEnemies(cropRegion(frame, REGIONS.minimap));
     const minimap = cropRegion(frame, REGIONS.minimap);
+    const settings = mapRef.current?.() || {};
+    mapMemory.current.setManual(settings.manualMap || null);
+    // Map name OCR, every few seconds, only while no manual map is picked.
+    // Until a map is known, read on every frame so two agreeing reads come quickly.
+    const mapInterval = mapMemory.current.current().map ? MAP_READ_INTERVAL_MS : 0;
+    if (!settings.manualMap && now - (memo.lastMapRead ?? -1e9) >= mapInterval && (mapInterval > 0 || now !== memo.lastMapRead)) {
+      memo.lastMapRead = now;
+      const text = await readMapName(frame);
+      memo.mapText = text;
+      if (text && mapMemory.current.observe(text)) {
+        const cur = mapMemory.current.current();
+        if (cur.how === "detected") detectedRef.current?.(cur.map);
+      }
+    }
+    const known = mapMemory.current.current();
+    const context = { map: known.map, fixedOrientation: settings.fixedOrientation !== false };
+    // The minimap is assumed to fill the top-left crop (see README). Bounds detection from the
+    // translucent minimap was not reliable on real frames, so no bounds correction is applied.
+    const bounds = null;
     for (const spot of createSpotTracker_update(spots, now)) {
-      out.push({ key: "spot", source: "minimap", where: spot.location, nx: spot.nx, ny: spot.ny });
+      const label = labelSpot(spot, context, minimap, bounds);
+      out.push({
+        key: "spot", source: "minimap", where: label.where, nx: spot.nx, ny: spot.ny,
+        grid: label.grid, callout: label.callout, precise: label.precise, map: known.map,
+      });
     }
     const rowKeys = [];
     const readRows = [];
@@ -143,7 +186,7 @@ export function useScreenWatcher({ onEvents, getPlayerName, onStats }) {
       }
       memo.bannerText = text;
     }
-    statsRef.current?.({ rows: readRows, spots, bannerText: memo.bannerText || "", at: now, minimapSize: [minimap.width, minimap.height] });
+    statsRef.current?.({ rows: readRows, spots, bannerText: memo.bannerText || "", at: now, minimapSize: [minimap.width, minimap.height], map: mapMemory.current.current(), mapText: memo.mapText || "" });
     return out;
   }
 
@@ -216,7 +259,7 @@ export function useScreenWatcher({ onEvents, getPlayerName, onStats }) {
       gate.current = { events: createEventGate(), spots: createSpotTracker(), banners: createBannerTracker() };
       setState("watching");
       const canvas = document.createElement("canvas");
-      const memo = { banner: null, lastBannerRead: 0 };
+      const memo = { banner: null, lastBannerRead: 0, lastMapRead: -1e9 };
       const loop = async () => {
         if (session.current !== current) return;
         const started = performance.now();
@@ -241,7 +284,7 @@ export function useScreenWatcher({ onEvents, getPlayerName, onStats }) {
   async function analyzeSamples(frames, { reset = true } = {}) {
     await prepareOcr();
     if (reset) gate.current = { events: createEventGate(), spots: createSpotTracker(), banners: createBannerTracker() };
-    const memo = { banner: null, lastBannerRead: -1e9 };
+    const memo = { banner: null, lastBannerRead: -1e9, lastMapRead: -1e9 };
     const all = [];
     let now = Date.now();
     for (const frame of frames) {
@@ -253,5 +296,5 @@ export function useScreenWatcher({ onEvents, getPlayerName, onStats }) {
     return all;
   }
 
-  return { state, error, ocrState, start, stop, analyzeSamples };
+  return { state, error, ocrState, start, stop, analyzeSamples, resetDetectedMap: () => mapMemory.current.resetDetected() };
 }

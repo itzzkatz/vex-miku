@@ -70,6 +70,8 @@ export function localOpenUiReply(event, line) {
     const spots = (places.length ? places : ["location unclear"]).map((location) => ({ agent: event.agent || "Unknown agent", location }));
     let callout = String(line || "");
     for (const place of places) callout = callout.replace(place, "").replace(/\s{2,}/g, " ");
+    // Several spots leave "A and B" behind as a stray "and" once both places are removed.
+    if (places.length > 1) callout = callout.replace(/\s+and\s*(?=[!.,?]|$)/, "").replace(/,\s*and\s*(?=[!.,?]|$)/, "");
     callout = callout.replace(/,\s*(and\s*)?!/, "!").replace(/\s+([!.,])/g, "$1").replace(/\s{2,}/g, " ").trim() || String(line || "");
     const reply = enemySpotsReply(spots, callout);
     if (reply) return reply;
