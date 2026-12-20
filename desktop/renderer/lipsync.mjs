@@ -94,7 +94,7 @@ export function createLipSync(model) {
     mode: 'idle', // idle | speech | audio | silent
     samples: [],
   };
-  if (!anchor) return { state, update() {}, startSpeech() {}, endSpeech() {}, silentTalk() {}, playAudio: async () => false, stop() {} };
+  if (!anchor) return { state, update() {}, startSpeech() {}, endSpeech() {}, silentTalk() {}, playAudio: async () => false, audioElement: () => null, stop() {} };
 
   const bone = headBoneFor(face, anchor.vertex);
   const group = new THREE.Group();
@@ -264,5 +264,5 @@ export function createLipSync(model) {
     }
   }
 
-  return { state, update, startSpeech, boundary, endSpeech, silentTalk, playAudio, stop, group };
+  return { state, update, startSpeech, boundary, endSpeech, silentTalk, playAudio, audioElement: () => audio?.el ?? null, stop, group };
 }

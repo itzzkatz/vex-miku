@@ -3,6 +3,7 @@ import coachLibrarySpec from "../../../lib/coach-library.spec.json";
 import companionLibrarySpec from "../../../lib/companion-library.spec.json";
 import { classifyObservation } from "../../../lib/companion-observation.js";
 import { resolveCoachBackend } from "../../../lib/coach-backend.js";
+import { fetchThesys, redactKeys } from "../../../lib/thesys-keys.js";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -266,17 +267,12 @@ export async function POST(request) {
     ];
   }
 
-  const apiKey = process.env.THESYS_API_KEY;
-  if (!apiKey) {
-    return jsonError("THESYS_API_KEY is not configured. Add it to .env.local or FreeMilk API Keys, or set COACH_API_BASE_URL to an already-configured deployment.", 503);
-  }
-
   let upstream;
+  let failedBodyText = null;
   try {
-    upstream = await fetch("https://api.thesys.dev/v1/chat/completions", {
+    const result = await fetchThesys({
       method: "POST",
       headers: {
-        Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
@@ -292,12 +288,17 @@ export async function POST(request) {
       signal: request.signal,
       cache: "no-store",
     });
+    if (result.noKey) {
+      return jsonError("THESYS_API_KEY is not configured. Add it to .env.local or FreeMilk API Keys, or set COACH_API_BASE_URL to an already-configured deployment.", 503);
+    }
+    upstream = result.response;
+    failedBodyText = result.bodyText;
   } catch {
     return jsonError("Could not reach OpenUI Gateway. Check your connection and try again.", 502);
   }
 
   if (!upstream.ok) {
-    const responseText = await upstream.text().catch(() => "");
+    const responseText = failedBodyText ?? await upstream.text().catch(() => "");
     let message = `OpenUI Gateway returned ${upstream.status}.`;
     try {
       const parsed = JSON.parse(responseText);
@@ -305,7 +306,7 @@ export async function POST(request) {
     } catch {
       if (responseText.trim()) message = responseText.trim().slice(0, 500);
     }
-    return jsonError(message, upstream.status);
+    return jsonError(redactKeys(message), upstream.status);
   }
 
   if (isObservation) {

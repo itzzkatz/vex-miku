@@ -12,7 +12,8 @@ import { clampScale, placeWindow, resizeAnchored, windowSize } from './vendor/ec
 import { ensureAuthToken } from './vendor/echan/auth.mjs';
 import { startControlServer } from './vendor/echan/server.mjs';
 import { bridgeInfoPath, dataDir, endpointPath } from './paths.mjs';
-import { normalizeReaction } from './reactions.mjs';
+import { normalizeDismiss, normalizeReaction } from './reactions.mjs';
+import { canDrag, canResize, createMatchLock, shouldIgnoreMouse } from './match-lock.mjs';
 import { createWebHost } from './web-host.mjs';
 import { fishTts, readFishKey } from '../src/lib/fish-tts.js';
 
@@ -53,7 +54,8 @@ function deliver(reaction) {
     queue.push(reaction);
     return;
   }
-  if (!win.isVisible()) win.showInactive();
+  // A dismiss only hides a bubble; it never brings the window back.
+  if (!reaction?.dismiss && !win.isVisible()) win.showInactive();
   win.webContents.send('miku:reaction', reaction);
 }
 
@@ -155,8 +157,27 @@ ipcMain.on('miku:ready', (event, info) => {
 });
 
 let over = false;
+// Match lock: reported by the Miku Help panel through the local control endpoint.
+const matchLock = createMatchLock();
+let matchLockedShown = false;
+function isMatchLocked() {
+  return matchLock.isLocked();
+}
+function refreshMatchLock() {
+  const locked = isMatchLocked();
+  if (locked === matchLockedShown) return;
+  matchLockedShown = locked;
+  if (locked) stopDrag();
+  updateMouse();
+  buildTray();
+  tray?.setToolTip(locked ? 'Miku Help desktop (locked for match)' : 'Miku Help desktop');
+  console.log(locked ? 'Match lock on: Miku is click-through and cannot be moved or resized.' : `Match lock off (${matchLock.state().reason}): Miku can be moved and resized.`);
+}
+
 function updateMouse() {
-  win?.setIgnoreMouseEvents(store.clickThrough || !over, { forward: true });
+  const matchLocked = isMatchLocked();
+  // During a match, do not forward mouse moves either, so nothing over Miku reacts.
+  win?.setIgnoreMouseEvents(shouldIgnoreMouse({ clickThrough: store.clickThrough, over, matchLocked }), { forward: !matchLocked });
 }
 ipcMain.on('pointer:over', (event, value) => {
   if (!fromWindow(event)) return;
@@ -166,7 +187,7 @@ ipcMain.on('pointer:over', (event, value) => {
 
 let dragTimer;
 ipcMain.on('drag:start', (event) => {
-  if (!fromWindow(event) || !win || store.locked) return;
+  if (!fromWindow(event) || !win || !canDrag({ locked: store.locked, matchLocked: isMatchLocked() })) return;
   const start = screen.getCursorScreenPoint();
   const [x, y] = win.getPosition();
   clearInterval(dragTimer);
@@ -201,7 +222,7 @@ function setScale(scale) {
   buildTray();
 }
 ipcMain.on('window:scale', (event, direction) => {
-  if (fromWindow(event) && typeof direction === 'number') setScale(store.scale + 0.1 * Math.sign(direction));
+  if (fromWindow(event) && typeof direction === 'number' && canResize({ matchLocked: isMatchLocked() })) setScale(store.scale + 0.1 * Math.sign(direction));
 });
 ipcMain.on('window:menu', (event) => {
   if (fromWindow(event)) Menu.buildFromTemplate(menuTemplate()).popup();
@@ -220,6 +241,7 @@ function menuTemplate() {
       submenu: [0.5, 0.75, 1, 1.25, 1.5, 2].map((s) => ({ label: `${Math.round(s * 100)}%`, type: 'radio', checked: Math.abs(store.scale - s) < 0.01, click: () => setScale(s) })),
     },
     { type: 'separator' },
+    ...(isMatchLocked() ? [{ label: 'Locked for match: click-through until the match ends', enabled: false }] : []),
     { label: 'Lock position', type: 'checkbox', checked: store.locked, click: () => { store.locked = !store.locked; persist(); buildTray(); } },
     { label: 'Always click through', type: 'checkbox', checked: store.clickThrough, click: () => { store.clickThrough = !store.clickThrough; updateMouse(); persist(); buildTray(); } },
     {
@@ -299,7 +321,14 @@ async function startServer() {
     token,
     handlers: {
       health: async () => ({ ok: true, app: 'miku-help-desktop', ready, reactions: reactionCount }),
-      state: async () => ({ ok: true, ready, visible: Boolean(win?.isVisible()), lastReaction }),
+      state: async () => ({ ok: true, ready, visible: Boolean(win?.isVisible()), lastReaction, ...matchLock.state(), locked: store.locked, clickThrough: store.clickThrough, scale: store.scale, position: win && !win.isDestroyed() ? win.getPosition() : null }),
+      // POST /v1/model carries the panel's match state { inMatch, watching } (local endpoint only).
+      model: async (body) => {
+        const locked = matchLock.report(body);
+        if (locked === null) throw new Error('match state needs inMatch true or false');
+        refreshMatchLock();
+        return { ok: true, ...matchLock.state() };
+      },
       rig: unsupported,
       cues: unsupported,
       snapshot: async () => {
@@ -307,7 +336,14 @@ async function startServer() {
         return (await win.webContents.capturePage()).toPNG();
       },
       command: async (body) => {
+        const dismiss = normalizeDismiss(body?.reaction ?? body);
+        if (dismiss) {
+          if (lastReaction?.source === dismiss.source) lastReaction = null;
+          deliver(dismiss);
+          return { ok: true, dismiss };
+        }
         const reaction = normalizeReaction(body?.reaction ?? body);
+        if (reaction?.inputOff) return { ok: true, skipped: 'input off' };
         if (!reaction) throw new Error('reaction needs a text');
         reactionCount++;
         lastReaction = { ...reaction, at: Date.now() };
@@ -315,7 +351,6 @@ async function startServer() {
         return { ok: true, reaction };
       },
       chunk: unsupported,
-      model: unsupported,
       audio: unsupported,
       quit: async () => { setTimeout(() => app.quit(), 50); return { ok: true }; },
     },
@@ -350,6 +385,8 @@ if (!app.requestSingleInstanceLock()) {
       return net.fetch(pathToFileURL(file).toString());
     });
     await startServer();
+    // Release the match lock if the panel stops reporting.
+    setInterval(refreshMatchLock, 1000).unref();
     await createWindow();
     createTray();
     if (!process.argv.includes('--no-panel')) {

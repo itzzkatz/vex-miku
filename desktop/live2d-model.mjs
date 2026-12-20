@@ -3,10 +3,12 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { convertModel } from './vendor/echan/cubism/convert.mjs';
 import { dataDir } from './paths.mjs';
 
-const HERE = path.dirname(new URL(import.meta.url).pathname);
+// fileURLToPath, not URL.pathname: on Windows pathname is '/C:/...' and resolves to '\C:\...'.
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const RUNTIME_DIR = path.join(HERE, 'vendor', 'psd2live');
 
 // Folders searched, in order.

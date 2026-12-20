@@ -3,11 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import {
   REGIONS, binarizeForOcr, cleanOcrName, classifyBannerText, cropRegion, feedNameBoxes,
-  findFeedRows, findMinimapEnemies, frameDifference, trimNameGlyphs,
+  findFeedRows, findMinimapEnemies, namesMatch, frameDifference, trimNameGlyphs,
 } from "./perception/hud.js";
 import { classifyFeedRows, createBannerTracker, createEventGate, createSpotTracker } from "./perception/events.js";
 import { loadOcr, ocrImage } from "./perception/ocr-browser.js";
 import { MAP_TEXT_REGIONS, createMapMemory, findMapNameInText, labelSpot } from "./perception/callouts.js";
+import { createMatchTracker, matchEvidence, minimapHudPresent } from "./perception/match-state.js";
 
 const MAP_READ_INTERVAL_MS = 3000;
 
@@ -97,7 +98,11 @@ async function readMapName(frame) {
   return "";
 }
 
-export function useScreenWatcher({ onEvents, getPlayerName, onStats, getMapSettings, onMapDetected }) {
+// getInputs: () => ({ killfeed, minimap, banner }) which inputs are switched on. An input that is
+// off is not scanned for reactions. The match lock still gets its evidence: kill-feed rows and
+// minimap markers are found by colour only (no OCR), and the banner is still read (OCR) only to
+// notice match won / lost and in-match banners. None of that produces an event.
+export function useScreenWatcher({ onEvents, getPlayerName, onStats, getMapSettings, onMapDetected, onMatchState, getInputs }) {
   const [state, setState] = useState("off");
   const [error, setError] = useState("");
   const [ocrState, setOcrState] = useState("idle");
@@ -107,7 +112,17 @@ export function useScreenWatcher({ onEvents, getPlayerName, onStats, getMapSetti
   const statsRef = useRef(onStats);
   const mapRef = useRef(getMapSettings);
   const detectedRef = useRef(onMapDetected);
-  useEffect(() => { cb.current = onEvents; nameRef.current = getPlayerName; statsRef.current = onStats; mapRef.current = getMapSettings; detectedRef.current = onMapDetected; });
+  const matchRef = useRef(onMatchState);
+  const inputsRef = useRef(getInputs);
+  useEffect(() => { cb.current = onEvents; nameRef.current = getPlayerName; statsRef.current = onStats; mapRef.current = getMapSettings; detectedRef.current = onMapDetected; matchRef.current = onMatchState; inputsRef.current = getInputs; });
+  // Whether the player is in a match (locks the desktop Miku). Live capture only.
+  const matchTracker = useRef(null);
+  if (!matchTracker.current) matchTracker.current = createMatchTracker();
+  const [inMatch, setInMatch] = useState(false);
+  function reportMatch(next, watching) {
+    setInMatch(next);
+    matchRef.current?.({ inMatch: next, watching, reason: matchTracker.current.reason });
+  }
   // Map remembered for the match, from OCR. A manual pick in the UI takes priority.
   const mapMemory = useRef(null);
   if (!mapMemory.current) mapMemory.current = createMapMemory();
@@ -122,11 +137,15 @@ export function useScreenWatcher({ onEvents, getPlayerName, onStats, getMapSetti
   // Shared by live capture and debug sample frames.
   async function processFrame(frame, now, memo) {
     const out = [];
+    const inputs = inputsRef.current?.() || {};
+    const scan = { killfeed: inputs.killfeed !== false, minimap: inputs.minimap !== false, banner: inputs.banner !== false };
     const feed = cropRegion(frame, REGIONS.feed);
     const banner = cropRegion(frame, REGIONS.banner);
+    // Colour-only row detection (no OCR): also match-lock evidence when the kill feed is off.
     const rows = findFeedRows(feed);
-    const spots = findMinimapEnemies(cropRegion(frame, REGIONS.minimap));
     const minimap = cropRegion(frame, REGIONS.minimap);
+    // Minimap off: no enemy-marker scan.
+    const spots = scan.minimap ? findMinimapEnemies(minimap) : [];
     const settings = mapRef.current?.() || {};
     mapMemory.current.setManual(settings.manualMap || null);
     // Map name OCR, every few seconds, only while no manual map is picked.
@@ -146,30 +165,40 @@ export function useScreenWatcher({ onEvents, getPlayerName, onStats, getMapSetti
     // The minimap is assumed to fill the top-left crop (see README). Bounds detection from the
     // translucent minimap was not reliable on real frames, so no bounds correction is applied.
     const bounds = null;
-    for (const spot of createSpotTracker_update(spots, now)) {
+    for (const spot of scan.minimap ? createSpotTracker_update(spots, now) : []) {
       const label = labelSpot(spot, context, minimap, bounds);
       out.push({
         key: "spot", source: "minimap", where: label.where, nx: spot.nx, ny: spot.ny,
         grid: label.grid, callout: label.callout, precise: label.precise, map: known.map,
       });
     }
-    const rowKeys = [];
+    // Kill feed: only the player's own name matters. Both name boxes of a row are read only to
+    // check whether the player's name is on the killer side (their kill) or the victim side
+    // (their death). Without a player name the kill feed is not read at all.
+    const playerName = (nameRef.current?.() || "").trim();
     const readRows = [];
-    for (const row of rows.slice(0, 6)) {
-      const boxes = feedNameBoxes(row);
-      const names = {};
-      for (const side of ["killer", "victim"]) {
-        names[side] = await ocrImage(trimNameGlyphs(binarizeForOcr(feed, boxes[side], { scale: 4 }), side)).then((r) => cleanOcrName(r.text)).catch(() => "");
+    if (playerName && scan.killfeed) {
+      for (const row of rows.slice(0, 6)) {
+        const boxes = feedNameBoxes(row);
+        const names = {};
+        for (const side of ["killer", "victim"]) {
+          names[side] = await ocrImage(trimNameGlyphs(binarizeForOcr(feed, boxes[side], { scale: 4 }), side)).then((r) => cleanOcrName(r.text)).catch(() => "");
+        }
+        readRows.push({ ...names, killerSide: row.killerSide, victimSide: row.victimSide });
       }
-      readRows.push({ ...names, killerSide: row.killerSide, victimSide: row.victimSide });
-      rowKeys.push(`${names.killer}>${names.victim}`);
     }
-    void rowKeys;
-    const fresh = gate.current.events.feed(classifyFeedRows(readRows, nameRef.current?.() || ""), now);
+    const classified = scan.killfeed ? classifyFeedRows(readRows, playerName) : [];
+    const fresh = scan.killfeed ? gate.current.events.feed(classified, now) : [];
     for (const event of fresh) {
-      const key = event.kind;
-      out.push({ key, source: "killfeed", killer: event.killer, victim: event.victim, streak: event.streak });
+      out.push({ key: event.kind, source: "killfeed", streak: event.streak });
     }
+    // Debug stats: only whether each side matched the player, never other players' names.
+    const feedStats = readRows.map((row) => ({
+      playerIsKiller: Boolean(row.killer && namesMatch(row.killer, playerName)),
+      playerIsVictim: Boolean(row.victim && namesMatch(row.victim, playerName)),
+    }));
+    // Banner off: still read for the match lock only (matchEvidence), never turned into an event.
+    let bannerScene = "none";
     const small = downscale(banner, 4);
     const changed = frameDifference(small, memo.banner) > 0.012;
     memo.banner = small;
@@ -179,14 +208,19 @@ export function useScreenWatcher({ onEvents, getPlayerName, onStats, getMapSetti
       const text = await ocrImage(bin, { block: true }).then((r) => r.text).catch(() => "");
       const rawScene = classifyBannerText(text);
       memo.bannerPending = rawScene !== "none";
-      const scene = gate.current.banners.update(rawScene, now);
+      bannerScene = rawScene;
+      const scene = scan.banner ? gate.current.banners.update(rawScene, now) : null;
+      if (!scan.banner) memo.bannerPending = false;
       if (scene) {
         memo.bannerPending = false;
         out.push({ key: scene, source: "banner" });
       }
       memo.bannerText = text;
     }
-    statsRef.current?.({ rows: readRows, spots, bannerText: memo.bannerText || "", at: now, minimapSize: [minimap.width, minimap.height], map: mapMemory.current.current(), mapText: memo.mapText || "" });
+    const minimapHud = minimapHudPresent(frame);
+    const evidence = matchEvidence({ minimapHud, feedRows: rows.length, spots: spots.length, bannerScene: bannerScene !== "none" ? bannerScene : classifyBannerText(memo.bannerText || "") });
+    memo.match = { minimapHud, ...evidence };
+    statsRef.current?.({ scanning: scan, rows: feedStats, feedNeedsName: !playerName && scan.killfeed, spots, bannerText: memo.bannerText || "", at: now, minimapSize: [minimap.width, minimap.height], map: mapMemory.current.current(), mapText: memo.mapText || "", match: memo.match });
     return out;
   }
 
@@ -209,6 +243,8 @@ export function useScreenWatcher({ onEvents, getPlayerName, onStats, getMapSetti
     session.current = null;
     if (current) release(current);
     setState("off");
+    matchTracker.current.update({ watching: false }, Date.now());
+    reportMatch(false, false);
   }
 
   useEffect(() => () => {
@@ -260,12 +296,17 @@ export function useScreenWatcher({ onEvents, getPlayerName, onStats, getMapSetti
       setState("watching");
       const canvas = document.createElement("canvas");
       const memo = { banner: null, lastBannerRead: 0, lastMapRead: -1e9 };
+      matchTracker.current.reset();
       const loop = async () => {
         if (session.current !== current) return;
         const started = performance.now();
         try {
           const frame = track?.muted ? null : grabFrame(video, canvas);
           if (frame) emit(await processFrame(frame, Date.now(), memo));
+          if (session.current !== current) return;
+          // A paused (muted) capture counts as no HUD evidence.
+          const evidence = frame && memo.match ? memo.match : { hud: false, matchOver: false };
+          reportMatch(matchTracker.current.update({ ...evidence, watching: true }, Date.now()), true);
         } catch (cause) {
           console.warn("Vex perception tick failed", cause);
         }
@@ -296,5 +337,5 @@ export function useScreenWatcher({ onEvents, getPlayerName, onStats, getMapSetti
     return all;
   }
 
-  return { state, error, ocrState, start, stop, analyzeSamples, resetDetectedMap: () => mapMemory.current.resetDetected() };
+  return { state, error, ocrState, inMatch, start, stop, analyzeSamples, resetDetectedMap: () => mapMemory.current.resetDetected() };
 }

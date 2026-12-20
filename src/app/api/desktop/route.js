@@ -1,5 +1,5 @@
 import { desktopRequest, isLoopbackRequest } from "../../../lib/desktop-bridge.js";
-import { normalizeReaction } from "../../../../desktop/reactions.mjs";
+import { normalizeDismiss, normalizeReaction } from "../../../../desktop/reactions.mjs";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -20,7 +20,7 @@ export async function POST(request) {
   if (length > 8192) return Response.json({ ok: false, error: "too large" }, { status: 413, headers });
   let body;
   try { body = await request.json(); } catch { return Response.json({ ok: false, error: "invalid JSON" }, { status: 400, headers }); }
-  const reaction = normalizeReaction(body);
+  const reaction = normalizeDismiss(body) || normalizeReaction(body);
   if (!reaction) return Response.json({ ok: false, error: "reaction needs text" }, { status: 400, headers });
   const result = await desktopRequest("POST", "/v1/command", { reaction });
   if (!result.ok) return Response.json({ ok: false, error: result.error || result.data?.error || "desktop Miku did not accept the reaction" }, { status: 503, headers });

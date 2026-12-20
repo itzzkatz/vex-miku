@@ -76,15 +76,41 @@ test("cleans OCR output and matches names despite small OCR slips", () => {
   assert.ok(!namesMatch("", "Debug Bot"));
 });
 
-test("classifies kill-feed rows for the player, teammates and enemies", () => {
+test("classifies kill-feed rows only by the player's own name", () => {
   const rows = [
     { killer: "DannyM", victim: "Debug Bot", killerSide: "ally", victimSide: "enemy" },
     { killer: "Debug Bot", victim: "Katz", killerSide: "enemy", victimSide: "ally" },
     { killer: "Sage", victim: "Omen", killerSide: "ally", victimSide: "enemy" },
   ];
-  assert.deepEqual(classifyFeedRows(rows, "DannyM").map((e) => e.kind), ["kill", "enemy-kill", "ally-kill"]);
-  assert.deepEqual(classifyFeedRows(rows, "katz").map((e) => e.kind), ["ally-kill", "death", "ally-kill"]);
-  assert.deepEqual(classifyFeedRows(rows, "").map((e) => e.kind), ["ally-kill", "enemy-kill", "ally-kill"]);
+  assert.deepEqual(classifyFeedRows(rows, "DannyM").map((e) => e.kind), ["kill"]);
+  assert.deepEqual(classifyFeedRows(rows, "katz").map((e) => e.kind), ["death"]);
+  // No player name: nothing is tracked (the panel asks for the name instead).
+  assert.deepEqual(classifyFeedRows(rows, ""), []);
+  assert.deepEqual(classifyFeedRows(rows, "   "), []);
+  // Rows between other players never react, whatever their team colors.
+  assert.deepEqual(classifyFeedRows([rows[2]], "DannyM"), []);
+});
+
+test("kill-feed events carry no other players' names", () => {
+  const [kill] = classifyFeedRows([{ killer: "DannyM", victim: "Debug Bot", killerSide: "ally" }], "DannyM");
+  assert.equal(kill.victim, "");
+  assert.equal(kill.killer, "DannyM");
+  const [death] = classifyFeedRows([{ killer: "Debug Bot", victim: "Katz", killerSide: "enemy" }], "Katz");
+  assert.equal(death.killer, "");
+  assert.equal(death.victim, "Katz");
+  // the dedupe id still tells two different victims apart
+  const a = classifyFeedRows([{ killer: "DannyM", victim: "A" }], "DannyM")[0];
+  const b = classifyFeedRows([{ killer: "DannyM", victim: "B" }], "DannyM")[0];
+  assert.notEqual(a.id, b.id);
+});
+
+test("multikill streaks count only the player's own kills", () => {
+  const gate = createEventGate();
+  const rows = (list) => classifyFeedRows(list, "DannyM");
+  assert.equal(gate.feed(rows([{ killer: "DannyM", victim: "A" }]), 1000)[0].streak, 1);
+  // teammates' and enemies' eliminations in between are ignored and do not change the streak
+  assert.equal(gate.feed(rows([{ killer: "DannyM", victim: "A" }, { killer: "Sage", victim: "B" }]), 2000).length, 0);
+  assert.equal(gate.feed(rows([{ killer: "DannyM", victim: "A" }, { killer: "Sage", victim: "B" }, { killer: "DannyM", victim: "C" }]), 3000)[0].streak, 2);
 });
 
 test("dedupes a kill-feed row that stays on screen and counts multikills", () => {

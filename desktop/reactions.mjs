@@ -24,6 +24,8 @@ export function resolveReply(reply, text) {
   return { reply: vexReply(text), fallback: typeof reply === 'string' && reply.trim() !== '', spoken: text };
 }
 
+const INPUT_SOURCES = ['killfeed', 'minimap', 'banner'];
+
 // Returns a normalized reaction or null when the payload is unusable.
 export function normalizeReaction(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
@@ -35,7 +37,7 @@ export function normalizeReaction(body) {
   const source = SOURCES.includes(body.source) ? body.source : 'manual';
   const emote = EMOTES.includes(body.emote) ? body.emote : SOURCE_EMOTE[source] || 'idle';
   const seconds = Number.isFinite(body.seconds) ? Math.min(30, Math.max(2, body.seconds)) : Math.min(14, Math.max(5, text.length / 12));
-  return {
+  const reaction = {
     text,
     reply: withText.reply,
     replyFallback: withText.fallback,
@@ -45,5 +47,16 @@ export function normalizeReaction(body) {
     detail: clean(body.detail, 120),
     key: clean(body.key, 40),
     seconds,
+    // false: the panel's Voice lines switch for this source is off, so show the line but do not say it.
+    speak: body.speak !== false,
   };
+  // The panel's switch for this input is off: the desktop Miku neither shows nor says it.
+  if (body.inputOff === true && INPUT_SOURCES.includes(source)) reaction.inputOff = true;
+  return reaction;
+}
+
+// { dismiss: true, source }: hide the desktop bubble if it shows a line from that input.
+export function normalizeDismiss(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || body.dismiss !== true) return null;
+  return INPUT_SOURCES.includes(body.source) ? { dismiss: true, source: body.source } : null;
 }

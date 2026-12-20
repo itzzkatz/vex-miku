@@ -1,23 +1,26 @@
 import { namesMatch, normalizeName } from "./hud.js";
 
-// Turns OCR'd kill-feed rows into classified events.
+// Turns OCR'd kill-feed rows into the player's own kill/death events.
 // rows: [{ killer, victim, killerSide, victimSide }]
+// Only the player's own kill-feed name matters: the player on the killer side is the player's
+// kill, the player on the victim side is the player's death. Rows without the player's name are
+// ignored, and so is every row when no player name is set. Other players' names are never put
+// into the returned events (only into an internal dedupe id that is not shown or sent anywhere).
 export function classifyFeedRows(rows, playerName) {
   const events = [];
+  const me = typeof playerName === "string" ? playerName.trim() : "";
+  if (!me) return events;
   for (const row of Array.isArray(rows) ? rows : []) {
     const killer = typeof row?.killer === "string" ? row.killer.trim() : "";
     const victim = typeof row?.victim === "string" ? row.victim.trim() : "";
     if (!killer && !victim) continue;
     if (killer && victim && namesMatch(killer, victim)) continue;
-    let kind = "other-kill";
-    const mine = playerName && killer && namesMatch(killer, playerName);
-    const myDeath = playerName && victim && namesMatch(victim, playerName);
-    if (mine) kind = "kill";
-    else if (myDeath) kind = "death";
-    else if (row?.killerSide === "ally") kind = "ally-kill";
-    else if (row?.killerSide === "enemy") kind = "enemy-kill";
+    const mine = killer && namesMatch(killer, me);
+    const myDeath = victim && namesMatch(victim, me);
+    if (!mine && !myDeath) continue;
+    const kind = mine ? "kill" : "death";
     const id = `${normalizeName(killer) || "?"}>${normalizeName(victim) || "?"}`;
-    events.push({ id, kind, killer, victim });
+    events.push(kind === "kill" ? { id, kind, killer: me, victim: "" } : { id, kind, killer: "", victim: me });
   }
   return events;
 }
@@ -90,22 +93,33 @@ export function createSpotTracker({ confirmFrames = 2, cooldownMs = 14_000 } = {
 }
 
 // Banners must be read the same way twice in a row, and repeat only after a cooldown.
-export function createBannerTracker({ cooldownMs = 20_000 } = {}) {
+// A banner that is still on screen (unchanged info) is never reported again, even after the
+// cooldown: it must disappear first (goneReads reads in a row that are not this banner).
+export function createBannerTracker({ cooldownMs = 20_000, goneReads = 1 } = {}) {
   let last = "none";
   const reported = new Map();
+  const active = new Map(); // scene -> consecutive reads that were not this scene
   return {
     update(scene, now) {
+      for (const [s, misses] of active) {
+        if (s === scene) active.set(s, 0);
+        else if (misses + 1 >= goneReads) active.delete(s);
+        else active.set(s, misses + 1);
+      }
       const stable = scene !== "none" && scene === last;
       last = scene;
       if (!stable) return null;
+      if (active.has(scene)) return null; // unchanged banner still on screen
       const at = reported.get(scene);
-      if (at !== undefined && now - at < cooldownMs) return null;
+      if (at !== undefined && now - at < cooldownMs) { active.set(scene, 0); return null; }
       reported.set(scene, now);
+      active.set(scene, 0);
       return scene;
     },
     reset() {
       last = "none";
       reported.clear();
+      active.clear();
     },
   };
 }

@@ -109,3 +109,11 @@ input[type="text"], input:not([type]), .vw-field input, .vw-row input { padding:
 .vw-log .vex-spot-agent { color: #ff98a2; font-weight: 600; }
 
 .vw-select { padding: 7px 10px; border-radius: 9px; border: 1px solid var(--line); background: #0f1522; color: var(--text); font-size: 14px; }
+
+.vw-voice-lines { margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, 0.08); }
+.vw-voice-lines h3 { margin: 0 0 4px; font-size: 14px; }
+.vw-voice-lines p { margin: 0 0 8px; }
+.vw-voice-btn { display: inline-flex; align-items: center; gap: 7px; }
+.vw-voice-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; }
+.vw-voice-btn[data-on="true"] .vw-voice-dot { background: var(--mint); box-shadow: 0 0 6px var(--mint); }
+.vw-voice-btn[data-on="false"] { opacity: 0.7; text-decoration: line-through; text-decoration-color: rgba(255, 255, 255, 0.35); }

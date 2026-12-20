@@ -11,7 +11,8 @@ export function isLocalHost(host) {
 export function resolveCoachBackend({ env = {}, host = "" } = {}) {
   const explicit = typeof env.COACH_API_BASE_URL === "string" ? env.COACH_API_BASE_URL.trim() : "";
   if (explicit) return explicit.replace(/\/+$/, "");
-  if (typeof env.THESYS_API_KEY === "string" && env.THESYS_API_KEY.trim()) return "";
+  const hasKey = (v) => typeof v === "string" && Boolean(v.trim());
+  if (hasKey(env.THESYS_API_KEY) || hasKey(env.THESYS_API_KEY_BACKUP) || hasKey(env.THESYS_API_KEY_THIRD)) return "";
   if (env.NODE_ENV === "development" && isLocalHost(host)) return PREVIEW_BASE_URL;
   return "";
 }

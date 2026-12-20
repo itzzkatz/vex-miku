@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { Renderer } from "@openuidev/react-lang";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { streamCoach } from "../lib/coach-client.js";
+import { multikillLabel } from "../lib/perception/events.js";
 import { EMOTES, TONES, aiPromptFor, labelFor, localLine } from "../lib/reactions.js";
 import { isRenderableReply, localOpenUiReply, normalizeReply, spokenTextFromReply } from "../lib/openui-reply.js";
 import { vexReply } from "../lib/vex-reply.js";
@@ -13,6 +14,8 @@ import { useMic } from "../lib/use-mic.js";
 import { speakLine, stopSpeaking } from "../lib/speech-player.js";
 import VexModel from "./vex-model.jsx";
 import { MAP_NAMES } from "../lib/perception/callouts.js";
+import { chooseVoiceLine, waitsForAiLine } from "../lib/one-voice-line.js";
+import { FISH_BUILTIN_KEY, SPEAK_ALOUD_KEY, VOICE_CATEGORIES, VOICE_LINES_KEY, filterEnabledEvents, inputEnabled, normalizeFishBuiltin, normalizeSpeakAloud, normalizeVoiceCategories, scanInputs, voiceAllowedForSource } from "../lib/voice-categories.js";
 
 const PRIORITY = {
   ace: 9, multikill: 8, clutch: 8, "match-won": 8, "match-lost": 8, kill: 7, death: 7,
@@ -31,8 +34,33 @@ function timeLabel(at) {
 export default function VexWeb() {
   const [tone, setTone] = useState("sweet");
   const [playerName, setPlayerName] = useState("");
+  // "Speak lines aloud" is remembered across restarts (keeps the last choice, default off).
   const [speak, setSpeak] = useState(false);
+  const [speakLoaded, setSpeakLoaded] = useState(false);
+  useEffect(() => {
+    try { setSpeak(normalizeSpeakAloud(window.localStorage.getItem(SPEAK_ALOUD_KEY))); } catch { /* ignore */ }
+    setSpeakLoaded(true);
+  }, []);
+  useEffect(() => {
+    if (!speakLoaded) return;
+    try { window.localStorage.setItem(SPEAK_ALOUD_KEY, speak ? "true" : "false"); } catch { /* ignore */ }
+  }, [speak, speakLoaded]);
   const [useAi, setUseAi] = useState(true);
+  // "Fish Audio for built-in lines": remembered across restarts, default on.
+  const [fishBuiltin, setFishBuiltin] = useState(true);
+  const [fishBuiltinLoaded, setFishBuiltinLoaded] = useState(false);
+  const fishBuiltinRef = useRef(true);
+  fishBuiltinRef.current = fishBuiltin;
+  useEffect(() => {
+    try { setFishBuiltin(normalizeFishBuiltin(window.localStorage.getItem(FISH_BUILTIN_KEY))); } catch { /* ignore */ }
+    setFishBuiltinLoaded(true);
+  }, []);
+  useEffect(() => {
+    if (!fishBuiltinLoaded) return;
+    try { window.localStorage.setItem(FISH_BUILTIN_KEY, fishBuiltin ? "true" : "false"); } catch { /* ignore */ }
+  }, [fishBuiltin, fishBuiltinLoaded]);
+  // A built-in (local) line may be voiced only while "Fish Audio for built-in lines" is on.
+  const builtinVoiceOff = (builtin) => Boolean(builtin) && !fishBuiltinRef.current;
   const [current, setCurrent] = useState({ key: "idle", reply: vexReply("Hey bestie! Share your Valorant screen and I'll watch the kill feed, minimap and banners with you."), label: "Miku", source: "manual", emote: "idle", id: 0 });
   const [emotion, setEmotion] = useState("idle");
   const [reactKey, setReactKey] = useState(0);
@@ -61,6 +89,20 @@ export default function VexWeb() {
   useEffect(() => {
     try { window.localStorage.setItem("miku-help-map", JSON.stringify({ manualMap, fixedMinimap })); } catch { /* ignore */ }
   }, [manualMap, fixedMinimap]);
+  // Inputs per source (Kill feed / Minimap / HUD banners). Off = not scanned, not shown, not spoken.
+  const [voiceCats, setVoiceCats] = useState(() => normalizeVoiceCategories(null));
+  const [voiceCatsLoaded, setVoiceCatsLoaded] = useState(false);
+  const voiceCatsRef = useRef(voiceCats);
+  voiceCatsRef.current = voiceCats;
+  useEffect(() => {
+    try { setVoiceCats(normalizeVoiceCategories(window.localStorage.getItem(VOICE_LINES_KEY))); } catch { /* ignore */ }
+    setVoiceCatsLoaded(true);
+  }, []);
+  useEffect(() => {
+    if (!voiceCatsLoaded) return;
+    try { window.localStorage.setItem(VOICE_LINES_KEY, JSON.stringify(voiceCats)); } catch { /* ignore */ }
+  }, [voiceCats, voiceCatsLoaded]);
+  const inputsLoaded = voiceCatsLoaded;
   const queue = useRef([]);
   const showingUntil = useRef(0);
   const currentPriority = useRef(0);
@@ -93,15 +135,64 @@ export default function VexWeb() {
     return () => { alive = false; window.clearInterval(timer); };
   }, []);
 
+  // Match lock: tell desktop Miku every 2 s whether the player is in a match, so she becomes
+  // click-through and cannot be moved or resized while playing. Sent even when reactions are paused.
+  const matchStateRef = useRef({ inMatch: false, watching: false });
+  useEffect(() => {
+    const send = () => {
+      const { inMatch, watching } = matchStateRef.current;
+      fetch("/api/desktop/match", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ inMatch, watching }),
+        keepalive: true,
+      }).catch(() => {});
+    };
+    send();
+    const timer = window.setInterval(send, 2000);
+    const bye = () => {
+      try { navigator.sendBeacon?.("/api/desktop/match", new Blob([JSON.stringify({ inMatch: false, watching: false })], { type: "application/json" })); } catch { /* ignore */ }
+    };
+    window.addEventListener("pagehide", bye);
+    return () => { window.clearInterval(timer); window.removeEventListener("pagehide", bye); };
+  }, []);
+
   const toDesktop = useCallback((line) => {
     const { connected, on } = desktopRef.current;
     if (!connected || !on || !line?.text || line.text === "…") return;
+    if (!inputEnabled(line.source, voiceCatsRef.current)) return; // input switched off: no bubble on desktop Miku
     fetch("/api/desktop", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text: line.text, reply: line.reply, source: line.source, emote: line.emote, label: line.label, detail: line.detail || "", key: line.key, seconds: 7 }),
+      // line.textOnly: show the line on desktop Miku but do not say it (the chosen voice line follows).
+      body: JSON.stringify({ text: line.text, reply: line.reply, source: line.source, speak: !line.textOnly && voiceAllowedForSource(line.source, voiceCatsRef.current), emote: line.emote, label: line.label, detail: line.detail || "", key: line.key, seconds: 7 }),
     }).then((res) => { if (res.status === 503) { desktopRef.current.connected = false; setDesktop("off"); } }).catch(() => {});
   }, []);
+  // An input was switched off: hide desktop Miku's bubble if it shows a line from that input.
+  const dismissDesktop = useCallback((source) => {
+    const { connected, on } = desktopRef.current;
+    if (!connected || !on) return;
+    fetch("/api/desktop", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ dismiss: true, source }),
+    }).catch(() => {});
+  }, []);
+  const idleEntry = useRef(current);
+  useEffect(() => {
+    if (!inputsLoaded) return;
+    for (const { source } of VOICE_CATEGORIES) {
+      if (voiceCats[source] !== false) continue;
+      queue.current = queue.current.filter((e) => e.source !== source);
+      setLog((prev) => (prev.some((item) => item.source === source) ? prev.filter((item) => item.source !== source) : prev));
+      setCurrent((cur) => {
+        if (cur.source !== source || cur.key === "idle") return cur;
+        shownId.current = -1; // an AI line still on its way for this input is dropped
+        return idleEntry.current;
+      });
+      dismissDesktop(source);
+    }
+  }, [voiceCats, inputsLoaded, dismissDesktop]);
   useEffect(() => { toneRef.current = tone; speakRef.current = speak; aiRef.current = useAi; nameRef.current = playerName; });
 
   useEffect(() => {
@@ -111,13 +202,16 @@ export default function VexWeb() {
   }, []);
 
   // Fish Audio (Miku voice) through /api/tts, falling back to browser speech synthesis.
-  const say = useCallback((text) => {
+  const say = useCallback((text, source, { builtin = false } = {}) => {
     if (!speakRef.current || !text) return;
+    if (builtinVoiceOff(builtin)) return; // built-in lines: Fish Audio switch off, shown but silent
+    if (!voiceAllowedForSource(source, voiceCatsRef.current)) return; // category turned off: text only
     void speakLine(text);
   }, []);
   useEffect(() => { if (!speak) stopSpeaking(); }, [speak]);
 
   const show = useCallback((event) => {
+    if (!inputEnabled(event.source, voiceCatsRef.current)) return; // input switched off
     const id = ++idRef.current;
     shownId.current = id;
     const reply = localOpenUiReply(event, localLine(event, toneRef.current));
@@ -129,28 +223,54 @@ export default function VexWeb() {
     setLog((prev) => [entry, ...prev].slice(0, 30));
     showingUntil.current = Date.now() + HOLD_MS;
     currentPriority.current = priority(event);
-    say(spokenTextFromReply(reply));
-    toDesktop(entry);
+    // One voice line per action: with AI lines on, the desktop first gets the local line as
+    // text only, and the single spoken line (AI, or local if the AI fails) is sent afterwards.
+    const waitForAi = waitsForAiLine(aiRef.current, event.source);
+    const late = shownLate.current; // waited in the queue: bubble only, no voice line
+    if (!waitForAi) {
+      if (!late) say(entry.text, event.source, { builtin: true });
+      toDesktop(late || builtinVoiceOff(true) ? { ...entry, textOnly: true } : entry);
+    } else {
+      toDesktop({ ...entry, textOnly: true });
+    }
     window.clearTimeout(idleTimer.current);
     idleTimer.current = window.setTimeout(() => { setEmotion("idle"); currentPriority.current = 0; }, HOLD_MS);
 
-    if (aiRef.current && event.source !== "chat" && event.source !== "manual-keep") {
+    if (waitForAi) {
       const controller = new AbortController();
+      let aiEntry = null; // the AI line once it is shown, so desktop Miku shows the same text
+      const finishVoice = (ai) => {
+        // Say exactly one line for this action, and only if it is still the one on screen.
+        // Input switched off while waiting for the AI: no line, no bubble.
+        const off = !inputEnabled(event.source, voiceCatsRef.current);
+        const choice = chooseVoiceLine({ localText: entry.text, ai, superseded: off || shownId.current !== id });
+        if (off) return;
+        if (!choice.speak) return;
+        if (late) { // waited in the queue: show the chosen text on desktop Miku, but do not say it
+          const shownLateText = choice.fromAi && aiEntry ? aiEntry : entry;
+          toDesktop({ ...shownLateText, text: choice.speak, textOnly: true });
+          return;
+        }
+        const builtin = !(choice.fromAi && aiEntry); // AI failed: the built-in local line is used
+        say(choice.speak, event.source, { builtin });
+        const shown = choice.fromAi && aiEntry ? aiEntry : entry;
+        toDesktop({ ...shown, text: choice.speak, textOnly: builtinVoiceOff(builtin) });
+      };
       streamCoach({ mode: "companion", tone: toneRef.current, prompt: aiPromptFor(event, toneRef.current) }, {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(9000)]),
       }).then((raw) => {
-        if (!isRenderableReply(raw)) return; // keep the local OpenUI line
+        if (!isRenderableReply(raw)) { finishVoice({ ok: false }); return; } // keep the local OpenUI line
         const fresh = normalizeReply(raw);
-        setCurrent((cur) => (cur.id === id ? { ...cur, reply: fresh, text: spokenTextFromReply(fresh), ai: true } : cur));
-        setLog((prev) => prev.map((item) => (item.id === id ? { ...item, reply: fresh, text: spokenTextFromReply(fresh), ai: true } : item)));
+        const aiText = spokenTextFromReply(fresh);
+        setCurrent((cur) => (cur.id === id ? { ...cur, reply: fresh, text: aiText, ai: true } : cur));
+        setLog((prev) => prev.map((item) => (item.id === id ? { ...item, reply: fresh, text: aiText, ai: true } : item)));
         setAiState("");
-        if (shownId.current === id) {
-          toDesktop({ ...entry, text: spokenTextFromReply(fresh), reply: fresh });
-          // The AI line replaced the local one on screen, so say the line that is now shown.
-          const aiText = spokenTextFromReply(fresh);
-          if (aiText && aiText !== entry.text) say(aiText);
-        }
-      }).catch(() => setAiState("AI lines unavailable, using local lines"));
+        aiEntry = { ...entry, text: aiText, reply: fresh };
+        finishVoice({ ok: true, text: aiText });
+      }).catch(() => {
+        setAiState("AI lines unavailable, using local lines");
+        finishVoice({ ok: false });
+      });
     }
   }, [say, toDesktop]);
 
@@ -160,13 +280,20 @@ export default function VexWeb() {
     queue.current.sort((a, b) => priority(b) - priority(a));
     const next = queue.current[0];
     if (now < showingUntil.current && priority(next) <= currentPriority.current) {
+      for (const e of queue.current) e.waited = true; // had to wait: shown later, bubble only
       window.setTimeout(drain, Math.max(100, showingUntil.current - now));
       return;
     }
     queue.current.shift();
+    shownLate.current = next.waited === true;
     show(next);
+    for (const e of queue.current) e.waited = true; // behind another event: shown later, bubble only
     if (queue.current.length) window.setTimeout(drain, HOLD_MS);
   }, [show]);
+  // No queuing of voice lines: an event that had to wait (an earlier reaction was still showing,
+  // or another event went first) is still shown as a bubble later, but it is not spoken, on the
+  // panel or on desktop Miku, and never spoken later.
+  const shownLate = useRef(false); // the event being shown now waited in the queue
 
   const pushEvents = useCallback((events) => {
     const now = Date.now();
@@ -177,8 +304,9 @@ export default function VexWeb() {
       const where = [...new Set(spots.map((s) => s.where))].join(" and ");
       return { ...spots[0], where, callout: spots.every((s) => s.precise) ? where : spots[0].callout, precise: spots.every((s) => s.precise) };
     })()] : [];
-    for (const event of [...rest, ...merged]) {
-      const detail = event.source === "killfeed" ? `${event.killer || "?"} → ${event.victim || "?"}`
+    // Inputs that are switched off are not scanned; also drop anything from them here.
+    for (const event of filterEnabledEvents([...rest, ...merged], voiceCatsRef.current)) {
+      const detail = event.source === "killfeed" ? (event.key === "death" ? "your death" : event.streak >= 2 ? `your kill (${multikillLabel(event.streak).toLowerCase()})` : "your kill")
         : event.source === "minimap" ? `red marker: ${event.where}${event.precise && event.map ? ` (${event.map} callout)` : ""}`
         : event.source === "voice" && event.text ? `“${event.text}”` : "";
       queue.current.push({ ...event, detail, queuedAt: now });
@@ -194,6 +322,8 @@ export default function VexWeb() {
     onStats: setStats,
     getMapSettings: () => mapSettings.current,
     onMapDetected: (map) => setDetectedMap(map),
+    onMatchState: (match) => { matchStateRef.current = { inMatch: match.inMatch === true, watching: match.watching === true }; },
+    getInputs: () => scanInputs(voiceCatsRef.current),
   });
   const activeMap = manualMap || detectedMap;
   const mic = useMic({ onVoice: (event) => pushEvents([event]) });
@@ -239,15 +369,16 @@ export default function VexWeb() {
     setCurrent({ id, key: "chat", reply: vexReply("One sec bestie, I'm listening…"), text: "…", label: "Miku replies", source: "chat", at: Date.now() });
     try {
       const raw = await streamCoach({ mode: "companion", tone, prompt: `The player typed: "${text.slice(0, 300)}". Reply in one short sentence (max 30 words) as Vex, a playful Hatsune Miku Valorant companion.` }, { signal: AbortSignal.timeout(12000) });
-      const reply = isRenderableReply(raw) ? normalizeReply(raw) : vexReply(localLine({ key: "voice-chat", text }, tone));
+      const fromAi = isRenderableReply(raw);
+      const reply = fromAi ? normalizeReply(raw) : vexReply(localLine({ key: "voice-chat", text }, tone));
       setCurrent({ id, key: "chat", reply, text: spokenTextFromReply(reply), label: "Miku replies", source: "chat", at: Date.now() });
-      say(spokenTextFromReply(reply));
-      toDesktop({ text: spokenTextFromReply(reply), reply, source: "chat", emote: "listening", label: "Miku replies", key: "chat" });
+      say(spokenTextFromReply(reply), "chat", { builtin: !fromAi });
+      toDesktop({ text: spokenTextFromReply(reply), reply, source: "chat", emote: "listening", label: "Miku replies", key: "chat", textOnly: builtinVoiceOff(!fromAi) });
     } catch {
       const reply = vexReply(localLine({ key: "voice-chat", text }, tone));
       setCurrent({ id, key: "chat", reply, text: spokenTextFromReply(reply), label: "Miku replies", source: "chat", at: Date.now() });
-      say(spokenTextFromReply(reply));
-      toDesktop({ text: spokenTextFromReply(reply), reply, source: "chat", emote: "listening", label: "Miku replies", key: "chat" });
+      say(spokenTextFromReply(reply), "chat", { builtin: true });
+      toDesktop({ text: spokenTextFromReply(reply), reply, source: "chat", emote: "listening", label: "Miku replies", key: "chat", textOnly: builtinVoiceOff(true) });
     }
     setEmotion("idle");
   }
@@ -321,14 +452,15 @@ export default function VexWeb() {
         <section className="vw-right" aria-label="Controls">
           <div className="vw-card">
             <h2>What Miku watches</h2>
-            <label className="vw-field">Your kill-feed name <span>(optional, without #tag)</span>
+            <label className="vw-field">Your kill-feed name <span>(needed to track your kills and deaths, without #tag)</span>
               <input value={playerName} onChange={(e) => setPlayerName(e.target.value)} maxLength={40} placeholder="Name shown in the kill feed" aria-invalid={invalidName || undefined} autoComplete="off" spellCheck={false} />
             </label>
+            {!playerName.trim() && <p className="vw-muted" data-testid="name-hint">Add your kill-feed name so Miku can track your kills and deaths. Without it she ignores the kill feed.</p>}
             <div className="vw-row">
               {watching
                 ? <button type="button" className="vw-btn" onClick={watcher.stop}>Stop watching</button>
                 : <button type="button" className="vw-btn vw-btn--primary" disabled={!canShare || watcher.state === "starting" || invalidName} onClick={watcher.start}>{watcher.state === "starting" ? "Choose your screen…" : "Share Valorant screen"}</button>}
-              <span className="vw-muted">{watching ? "Reading kill feed, minimap and banners locally" : "Pick the VALORANT window or your monitor"}</span>
+              <span className="vw-muted">{watching ? (() => { const on = VOICE_CATEGORIES.filter(({ source }) => voiceCats[source] !== false).map(({ label }) => label.toLowerCase()); return on.length ? "Reading " + (on.length > 1 ? on.slice(0, -1).join(", ") + " and " + on[on.length - 1] : on[0]) + " locally" : "All inputs are off: only watching for a match (to lock desktop Miku)"; })() : "Pick the VALORANT window or your monitor"}</span>
             </div>
             {watcher.ocrState === "loading" && <p className="vw-muted">Loading the local text reader…</p>}
             <div className="vw-row">
@@ -348,10 +480,26 @@ export default function VexWeb() {
             </p>
             {watcher.error && <p className="vw-error" role="alert">{watcher.error}</p>}
             <ul className="vw-legend">
-              <li><b>Kill feed</b> (top right): your kills and deaths, multikills, teammates' and enemies' eliminations.</li>
+              <li><b>Kill feed</b> (top right): only your kills, your deaths and your multikills, matched by your kill-feed name. Other players' eliminations are ignored.</li>
               <li><b>Minimap</b> (top left): red enemy markers, named by the nearest map callout like “B Long” when the map is known, otherwise an approximate spot like “upper left”.</li>
               <li><b>HUD banners</b>: spike planted or defused, clutch, ace, round and match results.</li>
             </ul>
+            <div className="vw-voice-lines" role="group" aria-labelledby="vw-voice-lines-title" data-testid="voice-lines">
+              <h3 id="vw-voice-lines-title">Voice lines</h3>
+              <p className="vw-muted" data-testid="voice-lines-help">Choose which inputs Miku uses. When one is off, she stops scanning for it and nothing from it appears as a text bubble, on this panel or on desktop Miku, or in “What Miku noticed”. Turn it back on to scan for it again. Mic and chat lines follow the “Speak lines aloud” switch.</p>
+              <div className="vw-row">
+                {VOICE_CATEGORIES.map(({ source, label }) => {
+                  const on = voiceCats[source] !== false;
+                  return (
+                    <button key={source} type="button" className="vw-btn vw-voice-btn" aria-pressed={on} data-on={on} data-testid={"voice-" + source}
+                      aria-label={label + " input: " + (on ? "on" : "off")}
+                      onClick={() => setVoiceCats((prev) => ({ ...prev, [source]: prev[source] === false }))}>
+                      <span className="vw-voice-dot" aria-hidden="true" />{label}: {on ? "On" : "Off"}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
 
           <div className="vw-card" data-mic={micOn}>
@@ -375,6 +523,7 @@ export default function VexWeb() {
             <div className="vw-row">
               <label className="vw-toggle"><input type="checkbox" checked={speak} onChange={(e) => setSpeak(e.target.checked)} /> Speak lines aloud</label>
               <label className="vw-toggle"><input type="checkbox" checked={useAi} onChange={(e) => setUseAi(e.target.checked)} /> Fresh AI lines</label>
+              <label className="vw-toggle" title="Built-in (pre-written) lines are voiced by the Fish Audio Miku voice. Off: built-in lines are shown but not spoken."><input type="checkbox" checked={fishBuiltin} onChange={(e) => setFishBuiltin(e.target.checked)} data-testid="fish-builtin" /> Fish Audio for built-in lines</label>
             </div>
             {aiState && <p className="vw-muted">{aiState}</p>}
             <div className="vw-row">
@@ -396,16 +545,16 @@ export default function VexWeb() {
             <div className="vw-card" data-testid="debug">
               <h2>Debug: simulate reactions</h2>
               <div className="vw-row">
-                <button type="button" className="vw-btn" onClick={() => pushEvents([{ key: "kill", source: "killfeed", killer: playerName || "You", victim: "Debug Bot", streak: 1 }])}>Kill feed: your kill</button>
-                <button type="button" className="vw-btn" onClick={() => pushEvents([{ key: "death", source: "killfeed", killer: "Debug Bot", victim: playerName || "You", streak: 1 }])}>Kill feed: your death</button>
-                <button type="button" className="vw-btn" onClick={() => pushEvents([{ key: "kill", source: "killfeed", killer: playerName || "You", victim: "Debug Bot 2", streak: 3 }])}>Kill feed: triple kill</button>
+                <button type="button" className="vw-btn" onClick={() => pushEvents([{ key: "kill", source: "killfeed", streak: 1 }])}>Kill feed: your kill</button>
+                <button type="button" className="vw-btn" onClick={() => pushEvents([{ key: "death", source: "killfeed", streak: 1 }])}>Kill feed: your death</button>
+                <button type="button" className="vw-btn" onClick={() => pushEvents([{ key: "kill", source: "killfeed", streak: 3 }])}>Kill feed: triple kill</button>
                 <button type="button" className="vw-btn" onClick={() => pushEvents([{ key: "spot", source: "minimap", where: "upper left" }])}>Minimap: enemy spot</button>
                 <button type="button" className="vw-btn" onClick={() => pushEvents([{ key: "voice-celebrate", source: "voice", text: "let's go that was clean" }])}>Mic: “let's go that was clean”</button>
                 <button type="button" className="vw-btn" onClick={() => pushEvents([{ key: "voice-shout", source: "voice" }])}>Mic: shout</button>
                 <button type="button" className="vw-btn" onClick={() => pushEvents([{ key: "spike-planted", source: "banner" }])}>Banner: spike planted</button>
               </div>
               <label className="vw-field">Sample frame(s)<input type="file" accept="image/*" multiple onChange={onSampleFile} data-testid="sample-input" /></label>
-              {stats && <pre className="vw-stats" data-testid="stats">{JSON.stringify({ rows: stats.rows, spots: stats.spots?.map((s) => s.location), map: stats.map, mapText: stats.mapText, bannerText: stats.bannerText }, null, 1)}</pre>}
+              {stats && <pre className="vw-stats" data-testid="stats">{JSON.stringify({ scanning: stats.scanning, rows: stats.rows, spots: stats.spots?.map((s) => s.location), map: stats.map, mapText: stats.mapText, bannerText: stats.bannerText }, null, 1)}</pre>}
             </div>
           )}
 

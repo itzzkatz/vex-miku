@@ -148,67 +148,142 @@ window.addEventListener('wheel', (e) => { if (over && e.deltaY !== 0) host.scale
 window.addEventListener('contextmenu', (e) => { e.preventDefault(); if (over) host.menu(); });
 
 // Fish Audio voice: ask the main process for MP3 bytes and play them through the lip sync
-// module, which measures the audio level so the mouth follows the voice. Returns true if playing.
+// module, which measures the audio level so the mouth follows the voice.
+// Resolves to { played, ended }: ended resolves when that audio has finished.
 let speechSeq = 0;
 let plainAudio = null;
 function stopVoice() {
   speechSeq++;
   if (plainAudio) { try { plainAudio.pause(); } catch { /* ignore */ } plainAudio = null; }
 }
+const maxLineMs = (text) => Math.max(8000, String(text).length * 150 + 4000);
+function audioFinished(el, text) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, maxLineMs(text));
+    const done = () => { clearTimeout(timer); resolve(); };
+    el.addEventListener('ended', done, { once: true });
+    el.addEventListener('error', done, { once: true });
+    // Paused by stopVoice()/lips.stop() when Speak is turned off.
+    el.addEventListener('pause', () => { if (!el.ended) done(); }, { once: true });
+  });
+}
 async function speakFish(text, seq) {
-  if (!host.tts) return false;
+  if (!host.tts) return { played: false };
   try {
     const result = await host.tts(text);
-    if (seq !== speechSeq || !settings.speak) return seq !== speechSeq; // replaced by a newer line
-    if (!result?.ok || !result.audio) return false;
+    if (seq !== speechSeq || !settings.speak) return { played: false, stopped: seq !== speechSeq };
+    if (!result?.ok || !result.audio) return { played: false };
     const bytes = result.audio instanceof Uint8Array ? result.audio : new Uint8Array(result.audio);
     const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }));
     let played = false;
-    if (lips?.playAudio) played = await lips.playAudio(url);
+    let el = null;
+    if (lips?.playAudio) { played = await lips.playAudio(url); if (played) el = lips.audioElement?.() ?? null; }
+    if (seq !== speechSeq) { try { el?.pause(); } catch { /* ignore */ } URL.revokeObjectURL(url); return { played: false, stopped: true }; }
     if (!played) {
       plainAudio = new Audio(url);
       await plainAudio.play();
+      el = plainAudio;
       played = true;
     }
     setTimeout(() => URL.revokeObjectURL(url), 120000);
     window.__mikuVoice = { engine: 'fish', model: result.model || '' };
-    return played;
+    if (played) lastVoiceStartAt = Date.now();
+    return { played, ended: el ? audioFinished(el, text) : Promise.resolve() };
   } catch {
-    return false;
+    return { played: false };
   }
 }
 
-// Says a line: Fish Audio first, then speech synthesis. Lip sync follows either one.
-async function speakLine(text) {
-  if (!settings.speak || !text) return false;
-  stopVoice();
-  try { window.speechSynthesis?.cancel(); } catch { /* ignore */ }
-  const seq = speechSeq;
-  lips?.stop();
-  if (await speakFish(text, seq)) return true;
-  if (seq !== speechSeq) return true;
-  window.__mikuVoice = { engine: 'browser' };
-  return speakSynth(text);
+// Voice: one line at a time, no queue, at most one line every MIN_GAP_MS.
+// - A new reaction never cuts off the line being spoken.
+// - A line that arrives while a line is being fetched or spoken is dropped (resolves false)
+//   and is never played later.
+// - A line may start only when the previous line has finished AND at least MIN_GAP_MS have
+//   passed since the previous line started. A line that arrives during that gap is dropped too.
+// - Once the line has finished and the gap has passed, the next line that arrives is spoken.
+const MIN_GAP_MS = 10000;
+let voiceBusy = false; // a line is being fetched or played
+let voicePlayingText = null;
+let lastVoiceStartAt = -Infinity; // when the previous line started playing
+window.__mikuVoiceQueue = () => ({ playing: voicePlayingText, busy: voiceBusy, waiting: [] });
+
+function clearVoiceQueue() {
+  lastVoiceStartAt = -Infinity;
 }
 
-// Speech synthesis with lip sync. Resolves when the utterance ends.
+// True while a line is being fetched or spoken, or while the 10 s gap since the last start runs.
+function voiceUnavailable() {
+  return voiceBusy || Date.now() < lastVoiceStartAt + MIN_GAP_MS;
+}
+
+// Asks Miku to say a line. Resolves to true if the line was spoken (or stopped on purpose),
+// false if no voice could play it, Speak is off, or she was busy or in the gap when it arrived
+// (dropped: no queue).
+function speakLine(text) {
+  if (!settings.speak || !text) return Promise.resolve(false);
+  if (voiceUnavailable()) return Promise.resolve(false); // dropped: no queue
+  return playVoice(text);
+}
+
+async function playVoice(text) {
+  voiceBusy = true;
+  const seq = speechSeq;
+  let spoke = false;
+  let started = false;
+  let resolve;
+  const result = new Promise((r) => { resolve = r; });
+  (async () => {
+    try {
+      lips?.stop();
+      const fish = await speakFish(text, seq);
+      if (fish.played) {
+        voicePlayingText = text;
+        resolve(true);
+        spoke = true;
+        started = true;
+        await fish.ended;
+      } else if (!fish.stopped && seq === speechSeq) {
+        window.__mikuVoice = { engine: 'browser' };
+        const synth = speakSynth(text);
+        spoke = Boolean(synth);
+        resolve(spoke);
+        if (synth) { voicePlayingText = text; started = true; lastVoiceStartAt = Date.now(); await synth; }
+      } else {
+        resolve(true);
+      }
+    } catch {
+      resolve(spoke);
+    }
+    voicePlayingText = null;
+    voiceBusy = false;
+    if (!started && seq === speechSeq) lastVoiceStartAt = -Infinity; // never audible: no gap needed
+  })();
+  return result;
+}
+
+// Speech synthesis with lip sync. Returns a promise that resolves when the utterance ends,
+// or false if speech synthesis is unavailable.
 function speakSynth(text) {
   if (!settings.speak || !text || !window.speechSynthesis) return false;
   try {
-    window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.pitch = 1.35;
     u.rate = 1.05;
+    let finish;
+    const ended = new Promise((resolve) => { finish = resolve; });
+    const timer = setTimeout(() => finish(), maxLineMs(text));
+    const done = () => { clearTimeout(timer); finish(); };
     u.onstart = () => lips?.startSpeech();
     u.onboundary = () => lips?.boundary?.();
-    u.onend = () => lips?.endSpeech();
+    u.onend = () => { lips?.endSpeech(); done(); };
     u.onerror = () => {
       lips?.endSpeech();
-      lips?.silentTalk(text, 7);
+      if (settings.speak) lips?.silentTalk(text, 7);
+      done();
     };
     lips?.startSpeech();
     window.speechSynthesis.speak(u);
-    return true;
+    return ended;
   } catch {
     return false;
   }
@@ -230,7 +305,19 @@ function keepBubbleOnScreen() {
 
 let pokeTimer = 0;
 let lastMotion = null;
+let bubbleSource = '';
 function react(reaction) {
+  if (reaction?.dismiss) {
+    // The panel switched this input off: hide its bubble if it is showing.
+    if (bubbleSource === reaction.source) {
+      clearTimeout(react.hideTimer);
+      bubbleEl.hidden = true;
+      bubbleSource = '';
+      if (window.__mikuDesktopState) window.__mikuDesktopState.dismissed = reaction.source;
+    }
+    return;
+  }
+  if (reaction?.inputOff) return; // this input is switched off in the panel
   const emote = reaction.emote || 'idle';
   mood = { emotion: emote, changedAt: performance.now() };
   lastMotion = live2d ? live2d.react(emote, Boolean(reaction.poke)) : null;
@@ -265,20 +352,23 @@ function react(reaction) {
     clearTimeout(react.hideTimer);
     react.hideTimer = window.setTimeout(() => { bubbleEl.hidden = true; }, (reaction.seconds || 7) * 1000);
     bubbleEl.hidden = false;
+    bubbleSource = reaction.source || '';
     keepBubbleOnScreen();
   }
-  lips?.stop();
+  // Keep the mouth following the line that is still being spoken; only reset it when idle.
+  if (!voiceBusy) lips?.stop();
   const state = { text: reaction.text, reply: reaction.reply || '', replyFallback: Boolean(reaction.replyFallback), emote, label: reaction.label || '', source: reaction.source || '', spoke: false, mouth: lips?.state ?? null, avatar: live2d ? 'live2d' : '3d', motion: lastMotion, live2dMouth: live2d ? live2d.mouthValue() : null };
   window.__mikuDesktopState = state;
-  const willSpeak = Boolean(settings.speak && reaction.text);
+  // reaction.speak === false: this source's Voice lines switch is off in the panel (text only).
+  const willSpeak = Boolean(settings.speak && reaction.text && reaction.speak !== false);
   // Speech off (or unavailable): a short talking motion while the line is shown.
-  if (!willSpeak && settings.lipSync !== false) lips?.silentTalk(reaction.text, reaction.seconds || 7);
+  if (!willSpeak && !voiceBusy && settings.lipSync !== false) lips?.silentTalk(reaction.text, reaction.seconds || 7);
   if (willSpeak) {
     void speakLine(reaction.text).then((spoke) => {
       if (window.__mikuDesktopState !== state) return;
       state.spoke = spoke;
       state.voice = window.__mikuVoice?.engine || '';
-      if (!spoke && settings.lipSync !== false) lips?.silentTalk(reaction.text, reaction.seconds || 7);
+      if (!spoke && !voiceBusy && settings.lipSync !== false) lips?.silentTalk(reaction.text, reaction.seconds || 7);
     });
   }
 }
@@ -340,7 +430,7 @@ async function start() {
     settings = { ...settings, ...next };
     if (!settings.bubble) bubbleEl.hidden = true;
     if (settings.lipSync === false) lips?.stop();
-    if (!settings.speak) { stopVoice(); try { window.speechSynthesis?.cancel(); } catch { /* ignore */ } lips?.stop(); }
+    if (!settings.speak) { clearVoiceQueue(); stopVoice(); try { window.speechSynthesis?.cancel(); } catch { /* ignore */ } lips?.stop(); }
     if (avatarInfo?.live2d && next.avatar && next.avatar !== 'auto') {
       const want = next.avatar;
       const have = live2d ? 'live2d' : '3d';

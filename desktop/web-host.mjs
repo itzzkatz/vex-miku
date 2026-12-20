@@ -163,7 +163,8 @@ export function createWebHost({ root, preloadPath, log = console.log }) {
       height: 860,
       title: 'Miku Help',
       autoHideMenuBar: true,
-      webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false },
+      // Keep screen watching and the match-lock reports running while the panel is behind the game.
+      webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, backgroundThrottling: false },
     });
     panel.on('closed', () => { panel = null; });
     panel.webContents.setWindowOpenHandler(({ url: next }) => {
