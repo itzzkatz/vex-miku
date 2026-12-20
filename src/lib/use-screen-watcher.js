@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   REGIONS, binarizeForOcr, cleanOcrName, classifyBannerText, cropRegion, feedNameBoxes,
-  findFeedRows, findMinimapEnemies, namesMatch, frameDifference, trimNameGlyphs,
+  findFeedRows, findMinimapEnemies, namesMatch, frameDifference, removeOutlinePieces, trimNameGlyphs,
 } from "./perception/hud.js";
 import { classifyFeedRows, createBannerTracker, createEventGate, createSpotTracker } from "./perception/events.js";
 import { loadOcr, ocrImage } from "./perception/ocr-browser.js";
@@ -63,10 +63,10 @@ export async function analyzeFrame(frame, { readFeed = true, readBanner = true, 
   result.timings.detect = performance.now() - t0;
   if (ocr) {
     for (const row of rows.slice(0, 6)) {
-      const boxes = feedNameBoxes(row);
+      const boxes = feedNameBoxes(row, undefined, feed);
       const names = {};
       for (const side of ["killer", "victim"]) {
-        const bin = trimNameGlyphs(binarizeForOcr(feed, boxes[side], { scale: 4 }), side);
+        const bin = trimNameGlyphs(removeOutlinePieces(binarizeForOcr(feed, boxes[side], { scale: 4 })), side);
         const { text, confidence } = await ocrImage(bin);
         names[side] = confidence >= 35 ? cleanOcrName(text) : cleanOcrName(text);
       }
@@ -179,10 +179,10 @@ export function useScreenWatcher({ onEvents, getPlayerName, onStats, getMapSetti
     const readRows = [];
     if (playerName && scan.killfeed) {
       for (const row of rows.slice(0, 6)) {
-        const boxes = feedNameBoxes(row);
+        const boxes = feedNameBoxes(row, undefined, feed);
         const names = {};
         for (const side of ["killer", "victim"]) {
-          names[side] = await ocrImage(trimNameGlyphs(binarizeForOcr(feed, boxes[side], { scale: 4 }), side)).then((r) => cleanOcrName(r.text)).catch(() => "");
+          names[side] = await ocrImage(trimNameGlyphs(removeOutlinePieces(binarizeForOcr(feed, boxes[side], { scale: 4 })), side)).then((r) => cleanOcrName(r.text)).catch(() => "");
         }
         readRows.push({ ...names, killerSide: row.killerSide, victimSide: row.victimSide });
       }

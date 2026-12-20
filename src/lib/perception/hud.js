@@ -47,34 +47,64 @@ function rowColorStats(img, y) {
 
 // Finds horizontal kill-feed rows: bands where both team colors (ally teal and
 // enemy red) cover a good share of the row.
-export function findFeedRows(img) {
+function feedRowFlags(img) {
   const { width, height } = img;
-  const minShare = 0.07;
-  const flags = new Array(height).fill(false);
+  const strong = new Array(height).fill(false);
+  const weak = new Array(height).fill(false);
   for (let y = 0; y < height; y++) {
-    const s = rowColorStats(img, y);
-    flags[y] = s.teal >= minShare && s.red >= minShare;
+    const { teal, red } = rowColorStats(img, y);
+    strong[y] = teal >= 0.07 && red >= 0.07;
+    // Highlighted rows (the player's own death is outlined in yellow) lose part of one team
+    // colour, so one side can drop below the normal share. Accept a lower share there.
+    weak[y] = teal >= 0.04 && red >= 0.04;
   }
-  const minH = Math.max(6, Math.round(height * 0.035));
-  const maxH = Math.round(height * 0.2);
-  const rows = [];
+  return { strong, weak };
+}
+
+function bandsOf(flags, bridge) {
+  const out = [];
   let start = -1;
   let gap = 0;
-  const close = (end) => {
-    const h = end - start + 1;
-    if (h >= minH && h <= maxH) rows.push({ y0: start, y1: end });
-    start = -1;
-  };
-  for (let y = 0; y < height; y++) {
+  const close = (end) => { out.push({ y0: start, y1: end }); start = -1; };
+  for (let y = 0; y < flags.length; y++) {
     if (flags[y]) {
       if (start < 0) start = y;
       gap = 0;
     } else if (start >= 0) {
       gap++;
-      if (gap > 1) close(y - gap);
+      if (gap > bridge) close(y - gap);
     }
   }
-  if (start >= 0) close(height - 1 - (flags[height - 1] ? 0 : gap));
+  if (start >= 0) close(flags.length - 1 - (flags[flags.length - 1] ? 0 : gap));
+  return out;
+}
+
+// Finds horizontal kill-feed rows: bands where both team colors (ally teal and
+// enemy red) cover a good share of the row.
+export function findFeedRows(img) {
+  const { width, height } = img;
+  const { strong, weak } = feedRowFlags(img);
+  const minH = Math.max(6, Math.round(height * 0.035));
+  const maxH = Math.round(height * 0.2);
+  const ok = (b) => b.y1 - b.y0 + 1 >= minH && b.y1 - b.y0 + 1 <= maxH;
+  // A weapon or bright effect can blank a couple of scanlines in the middle of a row.
+  const bridge = Math.max(1, Math.round(height * 0.008));
+  const rows = bandsOf(strong, bridge).filter(ok);
+  const weakBands = bandsOf(weak, bridge).filter(ok);
+  const overlaps = (a, b) => a.y0 <= b.y1 && b.y0 <= a.y1;
+  // Rows that never reach the normal share (highlighted death rows) are picked up at the lower share.
+  for (const wb of weakBands) if (!rows.some((r) => overlaps(r, wb))) rows.push({ ...wb });
+  // A row found only in part (short band) is grown to the weak band that contains it.
+  const typicalH = Math.round(height * 0.08);
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (r.y1 - r.y0 + 1 >= typicalH) continue;
+    const wb = weakBands.find((w) => w.y0 <= r.y0 && w.y1 >= r.y1);
+    if (!wb) continue;
+    const clash = rows.some((o, j) => j !== i && overlaps(o, wb));
+    if (!clash) rows[i] = { ...wb };
+  }
+  rows.sort((a, b) => a.y0 - b.y0);
   return rows.map((row) => describeRow(img, row)).filter(Boolean).map((row) => ({ ...row, frameWidth: width }));
 }
 
@@ -137,13 +167,109 @@ function describeRow(img, { y0, y1 }) {
 }
 
 // Portrait-free name boxes: skip the agent portrait at the outer ends.
-export function feedNameBoxes(row, frameHeight) {
+// Column classification used to find how far a row reaches sideways.
+function columnKinds(img, row) {
+  const { width, data } = img;
+  const h = row.y1 - row.y0 + 1;
+  const kind = new Uint8Array(width); // 1 team colour, 2 bright glyph, 3 yellow highlight
+  for (let x = 0; x < width; x++) {
+    let team = 0, bright = 0, yellow = 0;
+    for (let y = row.y0; y <= row.y1; y++) {
+      const i = (y * width + x) * 4;
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      if (isAllyTeal(r, g, b) || isEnemyRed(r, g, b)) team++;
+      else if (isFeedYellow(r, g, b)) yellow++;
+      if (Math.min(r, g, b) >= 185) bright++;
+    }
+    if (team / h > 0.3) kind[x] = 1;
+    else if (yellow / h > 0.3) kind[x] = 3;
+    else if ((team + bright) / h > 0.3) kind[x] = 2;
+  }
+  return kind;
+}
+
+// Yellow / gold outline drawn around the player's own kill and death rows.
+export function isFeedYellow(r, g, b) {
+  return r >= 185 && g >= 165 && b <= 180 && r - b >= 55 && g - b >= 40 && Math.abs(r - g) <= 70;
+}
+
+// Walks outward from the team split to the outer end of one side of the row. Shaded panel
+// columns (behind names, under outlines) and bright glyphs count as part of the row, so a
+// short name on a dark panel is not cut off. Returns the end and whether it is a yellow outline.
+function sideExtent(kind, from, dir, gapLimit) {
+  let end = from;
+  let gap = 0;
+  let yellow = false;
+  for (let x = from + dir; x >= 0 && x < kind.length; x += dir) {
+    if (kind[x]) {
+      end = x;
+      gap = 0;
+      yellow = kind[x] === 3;
+    } else {
+      gap++;
+      if (gap > gapLimit) break;
+    }
+  }
+  // Trailing yellow outline: step back over it so the outline stroke is not in the name box.
+  let inner = end;
+  if (yellow) {
+    while (inner !== from && kind[inner] === 3) inner -= dir;
+  }
+  return { end, inner, yellow };
+}
+
+// True when a row carries the yellow / gold highlight outline.
+export function rowHasHighlight(img, row) {
+  const { width, data } = img;
+  let yellow = 0;
+  for (let y = Math.max(0, row.y0); y <= Math.min(img.height - 1, row.y1); y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 4;
+      if (isFeedYellow(data[i], data[i + 1], data[i + 2])) yellow++;
+    }
+  }
+  return yellow > (row.y1 - row.y0 + 1) * 4;
+}
+
+// Portrait-free name boxes: skip the agent portrait at the outer ends.
+export function feedNameBoxes(row, frameHeight, feed = null) {
   const rh = row.y1 - row.y0 + 1;
   const portrait = Math.round(rh * 0.7);
   const portraitVictim = Math.round(rh * 0.45);
   const pad = Math.max(1, Math.round((row.y1 - row.y0 + 1) * 0.12));
-  const killer = { x0: row.x0 + portrait, x1: row.split - pad, y0: row.y0, y1: row.y1 };
-  const victim = { x0: row.split + pad, x1: row.x1 - portraitVictim, y0: row.y0, y1: row.y1 };
+  let killerX0 = row.x0 + portrait;
+  let victimX1 = row.x1 - portraitVictim;
+  if (feed) {
+    const kind = columnKinds(feed, row);
+    const gapLimit = Math.max(4, Math.round(rh * 0.6));
+    const left = sideExtent(kind, row.split, -1, gapLimit);
+    const right = sideExtent(kind, row.split, 1, gapLimit);
+    const inset = Math.max(1, Math.round(rh * 0.08));
+    // Killer names are right-aligned next to the weapon: start at the panel's outer edge.
+    killerX0 = left.yellow ? left.inner + inset : Math.min(killerX0, left.end + inset);
+    if (!left.yellow && left.end < row.x0) killerX0 = left.end + inset;
+    // Victim names are left-aligned. On the player's death rows a yellow outline separates the
+    // name panel from the (recoloured) portrait: end the box just before that outline.
+    let outline = -1;
+    for (let x = row.split + pad; x < kind.length; x++) {
+      if (kind[x] === 3) { outline = x; break; }
+    }
+    if (outline >= 0 && outline - row.split <= rh * 3.2) victimX1 = outline - 1;
+    killerX0 = Math.max(0, killerX0);
+    victimX1 = Math.min(feed.width - 1, victimX1);
+  }
+  // Highlighted rows carry yellow rules along the top and bottom edge. They join the name
+  // letters to the outline bracket, so the outline cleanup would delete letters with it.
+  // Trim those edge lines off highlighted rows.
+  let y0 = row.y0;
+  let y1 = row.y1;
+  if (feed && rowHasHighlight(feed, row)) {
+    const dy = Math.max(1, Math.round(rh * 0.12));
+    y0 += dy;
+    y1 -= dy;
+  }
+  const killer = { x0: killerX0, x1: row.split - pad, y0, y1 };
+  const victim = { x0: row.split + pad, x1: victimX1, y0, y1 };
   return { killer, victim, frameHeight };
 }
 
@@ -199,6 +325,53 @@ export function binarizeForOcr(img, box, { scale = 3, mode = "auto" } = {}) {
     }
   }
   return { data: out, width: ow, height: oh, threshold };
+}
+
+// Removes kill-feed highlight outline pieces from a binarized patch: tall bracket strokes at the
+// row ends and long thin rules along the top or bottom. Letters stay: they sit on the text line
+// and are not much taller than it.
+export function removeOutlinePieces(bin) {
+  const { width: w, height: h, data } = bin;
+  const seen = new Uint8Array(w * h);
+  const comps = [];
+  for (let p = 0; p < w * h; p++) {
+    if (seen[p] || data[p * 4] > 127) continue;
+    const stack = [p];
+    seen[p] = 1;
+    const pix = [];
+    let x0 = w, x1 = 0, y0 = h, y1 = 0;
+    while (stack.length) {
+      const q = stack.pop();
+      pix.push(q);
+      const x = q % w, y = (q - x) / w;
+      if (x < x0) x0 = x;
+      if (x > x1) x1 = x;
+      if (y < y0) y0 = y;
+      if (y > y1) y1 = y;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const xx = x + dx, yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+          const r = yy * w + xx;
+          if (!seen[r] && data[r * 4] <= 127) { seen[r] = 1; stack.push(r); }
+        }
+      }
+    }
+    comps.push({ pix, x0, x1, y0, y1, w: x1 - x0 + 1, h: y1 - y0 + 1 });
+  }
+  const median = (a) => { const t = [...a].sort((p, q) => p - q); return t[Math.floor(t.length / 2)]; };
+  const glyphs = comps.filter((c) => c.pix.length >= 12 && c.h < h * 0.45 && c.w < c.h * 2.5);
+  const out = new Uint8ClampedArray(data);
+  if (glyphs.length < 2) return { ...bin, data: out };
+  const gTop = median(glyphs.map((c) => c.y0));
+  const gBot = median(glyphs.map((c) => c.y1));
+  const gh = gBot - gTop + 1;
+  for (const c of comps) {
+    const tall = c.h > gh * 1.6 && (c.y0 < gTop - gh * 0.2 || c.y1 > gBot + gh * 0.2);
+    const rule = c.h <= gh * 0.35 && c.w >= gh * 1.2 && (c.y1 < gTop + gh * 0.15 || c.y0 > gBot - gh * 0.15);
+    if (tall || rule) for (const q of c.pix) { const o = q * 4; out[o] = out[o + 1] = out[o + 2] = 255; }
+  }
+  return { ...bin, data: out };
 }
 
 // Keeps only the name glyphs in a binarized feed patch: drops the weapon/ability
