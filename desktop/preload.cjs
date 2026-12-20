@@ -11,4 +11,6 @@ contextBridge.exposeInMainWorld('mikuHost', {
   dragEnd: () => ipcRenderer.send('drag:end'),
   scale: (direction) => ipcRenderer.send('window:scale', Math.sign(direction)),
   menu: () => ipcRenderer.send('window:menu'),
+  onPickerSources: (callback) => ipcRenderer.on('picker:sources', (_event, sources) => callback(sources)),
+  pickerChoose: (id) => ipcRenderer.send('picker:choose', id),
 });

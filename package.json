@@ -13,7 +13,9 @@
     "build": "next build",
     "test": "node --test",
     "start": "next start --hostname 0.0.0.0",
-    "desktop": "electron desktop/main.mjs"
+    "desktop": "electron desktop/main.mjs",
+    "predesktop": "node scripts/build-desktop.mjs",
+    "build:desktop": "node scripts/build-desktop.mjs"
   },
   "dependencies": {
     "@openuidev/lang-core": "1.3.0",

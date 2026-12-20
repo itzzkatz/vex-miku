@@ -19,3 +19,16 @@
 #bubble[data-emote='sad'] { border-color: #b9b3d9; }
 #bubble[data-emote='happy'], #bubble[data-emote='hype'] { border-color: #5fd6c8; }
 #bubble[data-emote='listening'] { border-color: #f2a7cf; }
+/* OpenUI reply inside the dialogue box, styled to match echan's bubble. */
+#bubble .bubble-openui .vw-openui { color: inherit; font: inherit; }
+#bubble .vex-reaction { margin: 0; font: inherit; color: inherit; }
+#bubble .vex-call { margin-top: 0.6vh; padding: 0.5vh 1.6vw; border-radius: 1.4vh; background: rgb(95 214 200 / 0.18); border-left: 0.4vh solid #3fbcae; }
+#bubble .vex-call > span { display: block; font: 600 1.3vh/1.2 'Segoe UI', system-ui, sans-serif; text-transform: uppercase; letter-spacing: 0.06em; color: #1f8a7e; }
+#bubble .vex-call .vex-reaction { font-size: 0.9em; }
+#bubble .vex-spot-pop { margin: 0; padding: 0; background: none; border: 0; }
+#bubble .vex-spot-kicker { display: block; font: 600 1.3vh/1.2 'Segoe UI', system-ui, sans-serif; text-transform: uppercase; letter-spacing: 0.06em; color: #c23a52; }
+#bubble .vex-spot-list { display: flex; flex-wrap: wrap; gap: 0.6vh; margin: 0.5vh 0; }
+#bubble .vex-spot-row { display: inline-flex; gap: 0.8vw; align-items: center; padding: 0.2vh 1.4vw; border-radius: 999px; background: #fdecef; border: 0.2vh solid #f4b8c1; font-size: 0.8em; }
+#bubble .vex-spot-agent { font-weight: 700; color: #c23a52; }
+#bubble .vex-spot-location { color: inherit; }
+#bubble .vex-spot-callout { margin: 0.4vh 0 0; font: inherit; color: inherit; }

@@ -11,6 +11,7 @@ import { ensureAuthToken } from './vendor/echan/auth.mjs';
 import { startControlServer } from './vendor/echan/server.mjs';
 import { bridgeInfoPath, dataDir, endpointPath } from './paths.mjs';
 import { normalizeReaction } from './reactions.mjs';
+import { createWebHost } from './web-host.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.join(HERE, '..');
@@ -21,7 +22,7 @@ const STATE = path.join(DATA, 'state.json');
 function loadState() {
   try { return JSON.parse(readFileSync(STATE, 'utf8')); } catch { return {}; }
 }
-const store = { scale: 1, locked: false, clickThrough: false, bubble: true, speak: false, ...loadState() };
+const store = { scale: 1, locked: false, clickThrough: false, bubble: true, speak: false, lipSync: true, ...loadState() };
 store.scale = clampScale(store.scale);
 let saveTimer;
 function persist() {
@@ -32,12 +33,13 @@ function persist() {
 }
 
 let win = null;
+const webHost = createWebHost({ root: ROOT, preloadPath: path.join(HERE, 'preload.cjs') });
 let tray = null;
 let ready = false;
 const queue = [];
 
 function sendSettings() {
-  win?.webContents.send('miku:settings', { bubble: store.bubble, speak: store.speak });
+  win?.webContents.send('miku:settings', { bubble: store.bubble, speak: store.speak, lipSync: store.lipSync });
 }
 
 function deliver(reaction) {
@@ -161,6 +163,9 @@ function menuTemplate() {
     { label: win?.isVisible() ? 'Hide Miku' : 'Show Miku', click: () => { if (win?.isVisible()) win.hide(); else win?.showInactive(); buildTray(); } },
     { label: 'Dialogue box', type: 'checkbox', checked: store.bubble, click: () => { store.bubble = !store.bubble; sendSettings(); persist(); buildTray(); } },
     { label: 'Speak lines aloud', type: 'checkbox', checked: store.speak, click: () => { store.speak = !store.speak; sendSettings(); persist(); buildTray(); } },
+    { label: 'Lip sync', type: 'checkbox', checked: store.lipSync, click: () => { store.lipSync = !store.lipSync; sendSettings(); persist(); buildTray(); } },
+    { type: 'separator' },
+    { label: 'Open Miku Help panel', click: () => { webHost.openPanel().catch((e) => console.error('Could not open Miku Help:', e?.message ?? e)); } },
     {
       label: 'Size',
       submenu: [0.5, 0.75, 1, 1.25, 1.5, 2].map((s) => ({ label: `${Math.round(s * 100)}%`, type: 'radio', checked: Math.abs(store.scale - s) < 0.01, click: () => setScale(s) })),
@@ -249,15 +254,20 @@ if (!app.requestSingleInstanceLock()) {
   app.setPath('userData', path.join(DATA, 'electron'));
   app.whenReady().then(async () => {
     if (process.platform === 'darwin') app.dock?.hide();
+    webHost.setupCapture();
     await startServer();
     await createWindow();
     createTray();
+    if (!process.argv.includes('--no-panel')) {
+      webHost.openPanel().catch((e) => console.error('Could not open Miku Help:', e?.message ?? e));
+    }
   }).catch((error) => {
     console.error('Miku Help desktop could not start:', error);
     app.exit(1);
   });
   app.on('window-all-closed', () => app.quit());
-  app.on('will-quit', cleanup);
+  app.on('will-quit', () => { cleanup(); webHost.stop(); });
+  app.on('second-instance', () => { webHost.openPanel().catch(() => {}); });
 }
 
 

@@ -13,11 +13,11 @@ export async function GET(request) {
   return Response.json({ connected: Boolean(health.ok && health.data?.ready), running: health.ok, reason: health.ok ? "" : health.error || "desktop Miku is not running" }, { headers });
 }
 
-// POST /api/desktop: forward one reaction { text, source, emote, label, detail, key, seconds }.
+// POST /api/desktop: forward one reaction { text, reply (OpenUI Lang), source, emote, label, detail, key, seconds }.
 export async function POST(request) {
   if (!isLoopbackRequest(request)) return Response.json({ ok: false, error: "local only" }, { status: 403, headers });
   const length = Number(request.headers.get("content-length") || 0);
-  if (length > 4096) return Response.json({ ok: false, error: "too large" }, { status: 413, headers });
+  if (length > 8192) return Response.json({ ok: false, error: "too large" }, { status: 413, headers });
   let body;
   try { body = await request.json(); } catch { return Response.json({ ok: false, error: "invalid JSON" }, { status: 400, headers }); }
   const reaction = normalizeReaction(body);

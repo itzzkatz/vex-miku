@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data:;" />
+    <title>Choose what Miku watches</title>
+    <style>
+      body { margin: 0; font: 14px 'Segoe UI', system-ui, sans-serif; background: #0f1923; color: #ece8e1; }
+      h1 { font-size: 17px; margin: 16px 18px 4px; }
+      p { margin: 0 18px 12px; color: #9fb0bf; }
+      #list { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 12px; padding: 0 18px 70px; }
+      button.src { background: #1b2733; color: inherit; border: 2px solid #2a3a48; border-radius: 8px; padding: 8px; cursor: pointer; text-align: left; }
+      button.src:hover, button.src:focus { border-color: #39d9cb; }
+      button.src img { width: 100%; aspect-ratio: 16/9; object-fit: contain; background: #000; border-radius: 4px; }
+      button.src span { display: block; margin-top: 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      footer { position: fixed; bottom: 0; left: 0; right: 0; padding: 10px 18px; background: #0f1923; text-align: right; }
+      #cancel { padding: 7px 16px; border-radius: 6px; border: 1px solid #3a4a5a; background: #1b2733; color: inherit; cursor: pointer; }
+    </style>
+  </head>
+  <body>
+    <h1>Choose what Miku watches</h1>
+    <p>Pick the VALORANT window, or the whole screen if the game is not listed.</p>
+    <div id="list"></div>
+    <footer><button id="cancel" type="button">Cancel</button></footer>
+    <script src="picker.js"></script>
+  </body>
+</html>

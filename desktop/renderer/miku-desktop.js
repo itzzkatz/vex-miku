@@ -2,6 +2,7 @@
 // dialogue box (styled with vendor/echan/bubble.css). Reactions arrive from the main process.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { createLipSync } from './lipsync.mjs';
 
 const host = window.mikuHost;
 const canvas = document.getElementById('stage');
@@ -15,8 +16,9 @@ let renderer;
 let scene;
 let camera;
 let character = null;
+let lips = null;
 let mood = { emotion: 'idle', changedAt: 0 };
-let settings = { bubble: true, speak: false };
+let settings = { bubble: true, speak: false, lipSync: true };
 let over = false;
 const pixel = new Uint8Array(4);
 
@@ -139,15 +141,41 @@ window.addEventListener('pointerup', (e) => {
 window.addEventListener('wheel', (e) => { if (over && e.deltaY !== 0) host.scale(-e.deltaY); }, { passive: true });
 window.addEventListener('contextmenu', (e) => { e.preventDefault(); if (over) host.menu(); });
 
+// Speech synthesis with lip sync. Resolves when the utterance ends.
 function speak(text) {
-  if (!settings.speak || !text || !window.speechSynthesis) return;
+  if (!settings.speak || !text || !window.speechSynthesis) return false;
   try {
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.pitch = 1.35;
     u.rate = 1.05;
+    u.onstart = () => lips?.startSpeech();
+    u.onboundary = () => lips?.boundary?.();
+    u.onend = () => lips?.endSpeech();
+    u.onerror = () => {
+      lips?.endSpeech();
+      lips?.silentTalk(text, 7);
+    };
+    lips?.startSpeech();
     window.speechSynthesis.speak(u);
-  } catch { /* ignore */ }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Tall OpenUI replies (minimap spots, AI lines) grow upward; keep the whole box inside the window.
+function keepBubbleOnScreen() {
+  bubbleEl.style.bottom = '';
+  requestAnimationFrame(() => {
+    const rect = bubbleEl.getBoundingClientRect();
+    if (rect.top < 6) bubbleEl.style.bottom = `${Math.max(0, parseFloat(getComputedStyle(bubbleEl).bottom) - (6 - rect.top))}px`;
+  });
+  // OpenUI fades content in, so measure again once it has its final height.
+  setTimeout(() => {
+    const rect = bubbleEl.getBoundingClientRect();
+    if (!bubbleEl.hidden && rect.top < 6) bubbleEl.style.bottom = `${Math.max(0, parseFloat(getComputedStyle(bubbleEl).bottom) - (6 - rect.top))}px`;
+  }, 350);
 }
 
 let pokeTimer = 0;
@@ -168,10 +196,13 @@ function react(reaction) {
       label.textContent = reaction.label;
       bubbleEl.append(label);
     }
-    const line = document.createElement('span');
-    line.className = 'bubble-text';
-    line.textContent = reaction.text;
-    bubbleEl.append(line);
+    // The line itself is drawn by the OpenUI Renderer (openui-bundle.js), like the web app.
+    const openui = document.createElement('div');
+    openui.className = 'bubble-openui';
+    bubbleEl.append(openui);
+    const reply = typeof reaction.reply === 'string' && reaction.reply ? reaction.reply : 'root = VexReply(' + JSON.stringify(reaction.text) + ')';
+    if (window.mikuOpenUi) window.mikuOpenUi.renderReply(openui, reply);
+    else openui.textContent = reaction.text;
     if (reaction.detail) {
       const detail = document.createElement('span');
       detail.className = 'bubble-detail';
@@ -182,9 +213,15 @@ function react(reaction) {
     clearTimeout(react.hideTimer);
     react.hideTimer = window.setTimeout(() => { bubbleEl.hidden = true; }, (reaction.seconds || 7) * 1000);
     bubbleEl.hidden = false;
+    keepBubbleOnScreen();
   }
-  speak(reaction.text);
-  window.__mikuDesktopState = { text: reaction.text, emote, label: reaction.label || '', source: reaction.source || '' };
+  lips?.stop();
+  const spoke = settings.lipSync === false ? false : speak(reaction.text);
+  if (settings.lipSync === false && settings.speak) speak(reaction.text);
+  // Speech off (or unavailable): a short talking motion while the line is shown.
+  if (!spoke && settings.lipSync !== false) lips?.silentTalk(reaction.text, reaction.seconds || 7);
+
+  window.__mikuDesktopState = { text: reaction.text, reply: reaction.reply || '', replyFallback: Boolean(reaction.replyFallback), emote, label: reaction.label || '', source: reaction.source || '', spoke, mouth: lips?.state ?? null };
 }
 
 async function start() {
@@ -209,12 +246,15 @@ async function start() {
   scene.add(fill);
   character = await loadMiku();
   scene.add(character.root);
+  lips = createLipSync(character.root);
+  window.__mikuLips = lips;
   resize();
   window.addEventListener('resize', resize);
 
   host.onSettings((next) => {
     settings = { ...settings, ...next };
     if (!settings.bubble) bubbleEl.hidden = true;
+    if (settings.lipSync === false) lips?.stop();
   });
   host.onReaction((reaction) => react(reaction));
 
@@ -261,6 +301,7 @@ async function start() {
     root.rotation.set(rotX, rotY, rotZ);
     root.scale.setScalar(scale);
     character.mixer?.update(delta);
+    lips?.update(now, delta);
     renderer.render(scene, camera);
     updateOver();
     requestAnimationFrame(draw);

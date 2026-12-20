@@ -82,7 +82,7 @@ export default function VexWeb() {
     fetch("/api/desktop", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text: line.text, source: line.source, emote: line.emote, label: line.label, detail: line.detail || "", key: line.key, seconds: 7 }),
+      body: JSON.stringify({ text: line.text, reply: line.reply, source: line.source, emote: line.emote, label: line.label, detail: line.detail || "", key: line.key, seconds: 7 }),
     }).then((res) => { if (res.status === 503) { desktopRef.current.connected = false; setDesktop("off"); } }).catch(() => {});
   }, []);
   useEffect(() => { toneRef.current = tone; speakRef.current = speak; aiRef.current = useAi; nameRef.current = playerName; });
@@ -131,7 +131,7 @@ export default function VexWeb() {
         setCurrent((cur) => (cur.id === id ? { ...cur, reply: fresh, text: spokenTextFromReply(fresh), ai: true } : cur));
         setLog((prev) => prev.map((item) => (item.id === id ? { ...item, reply: fresh, text: spokenTextFromReply(fresh), ai: true } : item)));
         setAiState("");
-        if (shownId.current === id) toDesktop({ ...entry, text: spokenTextFromReply(fresh) });
+        if (shownId.current === id) toDesktop({ ...entry, text: spokenTextFromReply(fresh), reply: fresh });
       }).catch(() => setAiState("AI lines unavailable, using local lines"));
     }
   }, [say, toDesktop]);
@@ -214,11 +214,11 @@ export default function VexWeb() {
       const reply = isRenderableReply(raw) ? normalizeReply(raw) : vexReply(localLine({ key: "voice-chat", text }, tone));
       setCurrent({ id, key: "chat", reply, text: spokenTextFromReply(reply), label: "Miku replies", source: "chat", at: Date.now() });
       say(spokenTextFromReply(reply));
-      toDesktop({ text: spokenTextFromReply(reply), source: "chat", emote: "listening", label: "Miku replies", key: "chat" });
+      toDesktop({ text: spokenTextFromReply(reply), reply, source: "chat", emote: "listening", label: "Miku replies", key: "chat" });
     } catch {
       const reply = vexReply(localLine({ key: "voice-chat", text }, tone));
       setCurrent({ id, key: "chat", reply, text: spokenTextFromReply(reply), label: "Miku replies", source: "chat", at: Date.now() });
-      toDesktop({ text: spokenTextFromReply(reply), source: "chat", emote: "listening", label: "Miku replies", key: "chat" });
+      toDesktop({ text: spokenTextFromReply(reply), reply, source: "chat", emote: "listening", label: "Miku replies", key: "chat" });
     }
     setEmotion("idle");
   }

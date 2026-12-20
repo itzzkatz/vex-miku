@@ -73,3 +73,32 @@ test("bridge forwards over the local socket with the token", { skip: process.pla
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("bridge keeps a valid OpenUI reply for the desktop dialogue", () => {
+  const reply = 'root = VexReply("You got them! So cracked.")';
+  const r = normalizeReaction({ text: "You got them! So cracked.", reply, source: "killfeed" });
+  assert.equal(r.reply, reply);
+  assert.equal(r.replyFallback, false);
+  const spots = 'root = EnemySpots([spot0], "Spotted!")\nspot0 = EnemySpot("Jett", "upper left")';
+  const m = normalizeReaction({ text: "Enemy spotted", reply: spots, source: "minimap" });
+  assert.equal(m.reply, spots);
+  const call = 'root = VexCall("Spike planted!", "Play for the retake.")';
+  assert.equal(normalizeReaction({ text: "Spike planted!", reply: call, source: "banner" }).reply, call);
+});
+
+test("bridge falls back to a local OpenUI line when the reply is invalid", () => {
+  for (const bad of ['root = Evil("x")', "<script>alert(1)</script>", "root = EnemySpots([missing], \"x\")", "x".repeat(5000), 42]) {
+    const r = normalizeReaction({ text: "Nice shot!", reply: bad, source: "killfeed" });
+    assert.equal(r.reply, 'root = VexReply("Nice shot!")');
+    assert.equal(r.replyFallback, typeof bad === "string");
+  }
+  const none = normalizeReaction({ text: "Hi \"quoted\"", source: "manual" });
+  assert.equal(none.reply, 'root = VexReply("Hi \\"quoted\\"")');
+  assert.equal(none.replyFallback, false);
+});
+
+test("bridge can take the spoken text from the OpenUI reply", () => {
+  const r = normalizeReaction({ reply: 'root = VexReply("Only the reply")', source: "chat" });
+  assert.equal(r.text, "Only the reply");
+  assert.equal(normalizeReaction({ reply: "not openui" }), null);
+});
