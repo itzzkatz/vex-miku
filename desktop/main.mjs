@@ -2,10 +2,12 @@
 // dialogue box over other apps. Window, tray, drag, resize, click-through and the local control
 // endpoint follow echan (https://github.com/shino369/echan, MIT, Copyright (c) 2026 shino369);
 // see vendor/echan/LICENSE. The Live2D renderer is replaced by our Three.js Miku.
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BrowserWindow, Menu, Tray, app, ipcMain, nativeImage, screen } from 'electron';
+import { BrowserWindow, Menu, Tray, app, dialog, ipcMain, nativeImage, protocol, screen, net } from 'electron';
+import { pathToFileURL } from 'node:url';
+import { prepareLive2D, RUNTIME_DIR } from './live2d-model.mjs';
 import { clampScale, placeWindow, resizeAnchored, windowSize } from './vendor/echan/geometry.mjs';
 import { ensureAuthToken } from './vendor/echan/auth.mjs';
 import { startControlServer } from './vendor/echan/server.mjs';
@@ -22,7 +24,7 @@ const STATE = path.join(DATA, 'state.json');
 function loadState() {
   try { return JSON.parse(readFileSync(STATE, 'utf8')); } catch { return {}; }
 }
-const store = { scale: 1, locked: false, clickThrough: false, bubble: true, speak: false, lipSync: true, ...loadState() };
+const store = { avatar: 'auto', scale: 1, locked: false, clickThrough: false, bubble: true, speak: false, lipSync: true, ...loadState() };
 store.scale = clampScale(store.scale);
 let saveTimer;
 function persist() {
@@ -35,11 +37,14 @@ function persist() {
 let win = null;
 const webHost = createWebHost({ root: ROOT, preloadPath: path.join(HERE, 'preload.cjs') });
 let tray = null;
+let live2d = { ok: false, tried: [] };
+const failedModels = [];
+let activeAvatar = '3d';
 let ready = false;
 const queue = [];
 
 function sendSettings() {
-  win?.webContents.send('miku:settings', { bubble: store.bubble, speak: store.speak, lipSync: store.lipSync });
+  win?.webContents.send('miku:settings', { bubble: store.bubble, speak: store.speak, lipSync: store.lipSync, avatar: store.avatar });
 }
 
 function deliver(reaction) {
@@ -96,6 +101,34 @@ async function createWindow() {
 }
 
 // ---- renderer messages ----
+ipcMain.handle('miku:avatar', (event) => {
+  if (!fromWindow(event)) return { live2d: false };
+  if (!live2d.ok) return { live2d: false, avatar: '3d' };
+  return {
+    live2d: true,
+    avatar: store.avatar === '3d' ? '3d' : 'live2d',
+    variant: live2d.variant,
+    lipSync: live2d.lipSync,
+    motionGroups: live2d.motionGroups,
+    runtimeUrl: 'miku-asset://runtime/p2l.js',
+    wasmUrl: 'miku-asset://runtime/p2l_runtime.wasm',
+    rigUrl: 'miku-asset://rig/rig.p2lrt',
+  };
+});
+// The renderer could not draw this Live2D model: prepare the next candidate (PRO -> FREE), else 3D.
+ipcMain.handle('miku:avatar-failed', (event, variant) => {
+  if (!fromWindow(event) || !live2d.ok) return { live2d: false };
+  failedModels.push(live2d.model3);
+  console.warn('Live2D ' + live2d.variant + ' failed to render; trying the next model.');
+  live2d = prepareLive2D({ skip: failedModels });
+  if (!live2d.ok) return { live2d: false };
+  console.log('Live2D Miku model: ' + live2d.variant + ' (' + live2d.model3 + ')');
+  return { live2d: true, avatar: 'live2d', variant: live2d.variant, lipSync: live2d.lipSync, motionGroups: live2d.motionGroups, runtimeUrl: 'miku-asset://runtime/p2l.js', wasmUrl: 'miku-asset://runtime/p2l_runtime.wasm', rigUrl: 'miku-asset://rig/rig.p2lrt' };
+});
+ipcMain.on('miku:avatar-active', (event, name) => {
+  if (fromWindow(event) && (name === 'live2d' || name === '3d')) activeAvatar = name;
+});
+
 const fromWindow = (event) => win !== null && event.sender === win.webContents;
 
 ipcMain.on('miku:ready', (event, info) => {
@@ -184,8 +217,39 @@ function menuTemplate() {
     },
     { type: 'separator' },
     { label: 'Test reaction', click: () => deliver(normalizeReaction({ text: 'Hi good boy! Desktop Miku is here.', emote: 'happy', source: 'manual', label: 'Test' })) },
+    { type: 'separator' },
+    {
+      label: 'Avatar',
+      submenu: [
+        { label: live2d.ok ? `Live2D Miku (${live2d.variant.toUpperCase()})` : 'Live2D Miku (model not found)', type: 'radio', enabled: live2d.ok, checked: activeAvatar === 'live2d', click: () => setAvatar('live2d') },
+        { label: '3D Miku', type: 'radio', checked: activeAvatar === '3d', click: () => setAvatar('3d') },
+      ],
+    },
+    { label: 'About Miku Help desktop', click: () => showAbout() },
     { label: 'Quit Miku desktop', click: () => app.quit() },
   ];
+}
+
+function setAvatar(name) {
+  store.avatar = name;
+  persist();
+  sendSettings();
+}
+
+const CREDIT = 'Hatsune Miku © Crypton Future Media, Inc. 2007';
+function showAbout() {
+  dialog.showMessageBox({
+    type: 'info',
+    title: 'About Miku Help desktop',
+    message: 'Miku Help desktop',
+    detail: [
+      CREDIT,
+      live2d.ok ? `Avatar: Live2D Hatsune Miku sample model (${live2d.variant.toUpperCase()}), illustration by Crypton Future Media, Inc., modeling by Live2D Inc. Used under the Live2D free material license agreement.` : 'Avatar: 3D Miku (Live2D model not installed).',
+      'Desktop window, dialogue box and local control endpoint based on echan (MIT, Copyright (c) 2026 shino369).',
+      'Live2D playback: PSD2Live runtime (MIT, PSD2Live contributors).',
+    ].join('\n'),
+    buttons: ['OK'],
+  }).catch(() => {});
 }
 
 function buildTray() {
@@ -252,9 +316,23 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.setPath('userData', path.join(DATA, 'electron'));
+  protocol.registerSchemesAsPrivileged([{ scheme: 'miku-asset', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true } }]);
   app.whenReady().then(async () => {
     if (process.platform === 'darwin') app.dock?.hide();
     webHost.setupCapture();
+    live2d = process.argv.includes('--3d') ? { ok: false, tried: [] } : prepareLive2D();
+    if (live2d.ok) console.log(`Live2D Miku model: ${live2d.variant} (${live2d.model3})`);
+    else console.log('Live2D Miku model not found or not loadable; using the 3D Miku.');
+    // Serves only the PSD2Live runtime and the converted rig to the desktop window.
+    protocol.handle('miku-asset', (request) => {
+      const url = new URL(request.url);
+      const name = path.basename(url.pathname);
+      let file = null;
+      if (url.hostname === 'runtime' && ['p2l.js', 'p2l_runtime.wasm'].includes(name)) file = path.join(RUNTIME_DIR, name);
+      if (url.hostname === 'rig' && name === 'rig.p2lrt' && live2d.ok) file = live2d.rigPath;
+      if (!file || !existsSync(file)) return new Response('not found', { status: 404 });
+      return net.fetch(pathToFileURL(file).toString());
+    });
     await startServer();
     await createWindow();
     createTray();

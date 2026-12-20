@@ -3,6 +3,9 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('mikuHost', {
+  avatar: () => ipcRenderer.invoke('miku:avatar'),
+  avatarActive: (name) => ipcRenderer.send('miku:avatar-active', name),
+  avatarFailed: (variant) => ipcRenderer.invoke('miku:avatar-failed', variant),
   ready: (info) => ipcRenderer.send('miku:ready', info),
   onReaction: (callback) => ipcRenderer.on('miku:reaction', (_event, reaction) => callback(reaction)),
   onSettings: (callback) => ipcRenderer.on('miku:settings', (_event, settings) => callback(settings)),

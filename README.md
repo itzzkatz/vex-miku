@@ -107,6 +107,24 @@ To stop: quit the desktop Miku from its tray menu (**Quit Miku desktop**). This 
 
 Optional environment variables: `MIKU_DESKTOP_HOME` moves the desktop data folder (token, `bridge.json`, saved position and size). `MIKU_HELP_PORT` changes the preferred web port (default 3000). Start with `--no-panel` to skip the panel window, or `--browser` to open the panel in your default browser instead.
 
+### Live2D Miku avatar (desktop)
+
+The desktop Miku can be the Live2D Hatsune Miku sample model instead of the 3D GLB. The Live2D model files are **not** in this repository and must not be committed or uploaded with it. Put your own downloaded sample in a local folder; the app looks for it in this order:
+
+1. the folder in `MIKU_LIVE2D_DIR`, if set
+2. `desktop/models/miku-live2d/` in the project (git-ignored)
+3. `models/miku-live2d/` in the desktop data folder (`%APPDATA%\miku-help-desktop\models\miku-live2d\` on Windows, `~/.config/miku-help-desktop/models/miku-live2d/` on Linux)
+
+Inside that folder, keep the downloaded layout: `miku_pro/runtime/` (with `miku_sample_t04.model3.json`, the `.moc3`, textures, physics and motions) and/or `miku_free/runtime/`. Copies named `pro/` and `free/` also work. The PRO model is used first; if it is missing or cannot be loaded or drawn, the FREE model is tried; if neither works, the 3D Miku is shown.
+
+At startup the app converts the Cubism model to a rig for the PSD2Live runtime and caches it in the desktop data folder (`live2d-cache/`). The renderer is the MIT PSD2Live runtime (`desktop/vendor/psd2live/`, Copyright (c) 2026 PSD2Live contributors) with the MIT Cubism converter vendored from echan (`desktop/vendor/echan/cubism/`). No proprietary Live2D Cubism Core file is included.
+
+Use the tray menu **Avatar** to switch between **Live2D Miku** and **3D Miku**. Start with `--3d` to force the 3D Miku.
+
+With the Live2D avatar, reactions play motions: happy and listening play Tap, hype plays FlickUp, sad and alert play Flick, and clicking Miku plays Tap. Idle motions rotate, and blinking and physics come from the model. Lip sync drives the model's own LipSync parameter (`ParamMouthOpenY` on PRO, `PARAM_MOUTH_OPEN_Y` on FREE) from speech timing and audio loudness, so the drawn mouth used for the 3D Miku is not used.
+
+Credit shown in the desktop window, the tray **About** box and here: **Hatsune Miku © Crypton Future Media, Inc. 2007**. The sample model is Live2D's and Crypton Future Media's; follow the license that comes with the download. Keep it for your own use and do not redistribute the model files.
+
 ### Desktop limitations
 
 - Exclusive fullscreen games can draw over always-on-top windows; use Windowed Fullscreen / Borderless in Valorant.

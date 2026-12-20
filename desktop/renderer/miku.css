@@ -32,3 +32,24 @@
 #bubble .vex-spot-agent { font-weight: 700; color: #c23a52; }
 #bubble .vex-spot-location { color: inherit; }
 #bubble .vex-spot-callout { margin: 0.4vh 0 0; font: inherit; color: inherit; }
+/* Live2D avatar canvas, same area as the 3D stage. */
+#live2d {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 75vw;
+  height: 84.21vh;
+  pointer-events: none;
+}
+#live2d[hidden] { display: none; }
+/* Credit line, faint, bottom of the window. */
+#credit {
+  position: absolute;
+  right: 1.5vw;
+  bottom: 0.4vh;
+  font: 1.15vh/1.2 'Segoe UI', system-ui, sans-serif;
+  color: rgb(255 255 255 / 0.55);
+  text-shadow: 0 0 0.4vh rgb(0 0 0 / 0.8);
+  pointer-events: none;
+}
+body[data-avatar="3d"] #credit { display: none; }

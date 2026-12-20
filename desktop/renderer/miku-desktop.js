@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { createLipSync } from './lipsync.mjs';
+import { createLive2DAvatar } from './live2d-avatar.mjs';
 
 const host = window.mikuHost;
 const canvas = document.getElementById('stage');
@@ -17,6 +18,10 @@ let scene;
 let camera;
 let character = null;
 let lips = null;
+let switching = false;
+let live2d = null;
+let avatarInfo = null;
+const live2dCanvas = document.getElementById('live2d');
 let mood = { emotion: 'idle', changedAt: 0 };
 let settings = { bubble: true, speak: false, lipSync: true };
 let over = false;
@@ -99,6 +104,7 @@ function resize() {
 
 // Click-through: only pixels where Miku (or the dialogue box) is drawn take the mouse.
 function alphaAt(x, y) {
+  if (live2d) return live2d.alphaAt(x, y);
   const rect = canvas.getBoundingClientRect();
   const px = Math.floor((x - rect.left) * (canvas.width / rect.width));
   const py = Math.floor(canvas.height - 1 - (y - rect.top) * (canvas.height / rect.height));
@@ -179,9 +185,11 @@ function keepBubbleOnScreen() {
 }
 
 let pokeTimer = 0;
+let lastMotion = null;
 function react(reaction) {
   const emote = reaction.emote || 'idle';
   mood = { emotion: emote, changedAt: performance.now() };
+  lastMotion = live2d ? live2d.react(emote, Boolean(reaction.poke)) : null;
   document.body.dataset.emote = emote;
   if (reaction.poke) {
     clearTimeout(pokeTimer);
@@ -221,7 +229,7 @@ function react(reaction) {
   // Speech off (or unavailable): a short talking motion while the line is shown.
   if (!spoke && settings.lipSync !== false) lips?.silentTalk(reaction.text, reaction.seconds || 7);
 
-  window.__mikuDesktopState = { text: reaction.text, reply: reaction.reply || '', replyFallback: Boolean(reaction.replyFallback), emote, label: reaction.label || '', source: reaction.source || '', spoke, mouth: lips?.state ?? null };
+  window.__mikuDesktopState = { text: reaction.text, reply: reaction.reply || '', replyFallback: Boolean(reaction.replyFallback), emote, label: reaction.label || '', source: reaction.source || '', spoke, mouth: lips?.state ?? null, avatar: live2d ? 'live2d' : '3d', motion: lastMotion, live2dMouth: live2d ? live2d.mouthValue() : null };
 }
 
 async function start() {
@@ -248,6 +256,32 @@ async function start() {
   scene.add(character.root);
   lips = createLipSync(character.root);
   window.__mikuLips = lips;
+  try {
+    avatarInfo = await host.avatar?.();
+  } catch { avatarInfo = null; }
+  if (avatarInfo?.live2d && avatarInfo.avatar !== '3d') {
+    // PRO first; if it fails to draw, ask for the next model (FREE), then fall back to 3D.
+    let info = avatarInfo;
+    for (let attempt = 0; info?.live2d && attempt < 4; attempt++) {
+      try {
+        live2d = await createLive2DAvatar(live2dCanvas, info);
+        live2dCanvas.hidden = false;
+        canvas.style.visibility = 'hidden';
+        live2d.start();
+        host.avatarActive?.('live2d');
+        avatarInfo = { ...avatarInfo, variant: info.variant };
+        break;
+      } catch (error) {
+        console.warn('Live2D Miku (' + info.variant + ') could not load:', error?.message ?? error);
+        live2d = null;
+        try { info = await host.avatarFailed?.(info.variant); } catch { info = null; }
+      }
+    }
+    if (!live2d) console.warn('No Live2D Miku model could be drawn; using the 3D Miku.');
+  }
+  if (!live2d) host.avatarActive?.('3d');
+  document.body.dataset.avatar = live2d ? 'live2d' : '3d';
+  window.__mikuLive2D = live2d;
   resize();
   window.addEventListener('resize', resize);
 
@@ -255,6 +289,11 @@ async function start() {
     settings = { ...settings, ...next };
     if (!settings.bubble) bubbleEl.hidden = true;
     if (settings.lipSync === false) lips?.stop();
+    if (avatarInfo?.live2d && next.avatar && next.avatar !== 'auto') {
+      const want = next.avatar;
+      const have = live2d ? 'live2d' : '3d';
+      if (want !== have && !switching) { switching = true; location.reload(); }
+    }
   });
   host.onReaction((reaction) => react(reaction));
 
@@ -302,6 +341,7 @@ async function start() {
     root.scale.setScalar(scale);
     character.mixer?.update(delta);
     lips?.update(now, delta);
+    if (live2d) live2d.setMouth(lips?.state.open ?? 0, settings.lipSync !== false);
     renderer.render(scene, camera);
     updateOver();
     requestAnimationFrame(draw);
