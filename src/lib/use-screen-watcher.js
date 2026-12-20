@@ -1,0 +1,257 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import {
+  REGIONS, binarizeForOcr, cleanOcrName, classifyBannerText, cropRegion, feedNameBoxes,
+  findFeedRows, findMinimapEnemies, frameDifference, trimNameGlyphs,
+} from "./perception/hud.js";
+import { classifyFeedRows, createBannerTracker, createEventGate, createSpotTracker } from "./perception/events.js";
+import { loadOcr, ocrImage } from "./perception/ocr-browser.js";
+
+const TICK_MS = 400;
+const BANNER_MIN_INTERVAL_MS = 1100;
+
+function grabFrame(video, canvas) {
+  if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return null;
+  const width = video.videoWidth;
+  const height = video.videoHeight;
+  if (canvas.width !== width || canvas.height !== height) {
+    canvas.width = width;
+    canvas.height = height;
+  }
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(video, 0, 0, width, height);
+  return ctx.getImageData(0, 0, width, height);
+}
+
+// Reads a still image (debug / sample frame) into an ImageData-like object.
+export async function frameFromImageUrl(url) {
+  const image = new Image();
+  image.src = url;
+  await image.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = image.naturalWidth;
+  canvas.height = image.naturalHeight;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(image, 0, 0);
+  return ctx.getImageData(0, 0, canvas.width, canvas.height);
+}
+
+function downscale(img, factor) {
+  const w = Math.max(1, Math.floor(img.width / factor));
+  const h = Math.max(1, Math.floor(img.height / factor));
+  const out = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const s = ((y * factor) * img.width + x * factor) * 4;
+    out.set(img.data.subarray(s, s + 4), (y * w + x) * 4);
+  }
+  return out;
+}
+
+// Runs the local perception pipeline on one frame. Returns raw detections (before dedupe).
+export async function analyzeFrame(frame, { readFeed = true, readBanner = true, ocr = true } = {}) {
+  const result = { feedRows: [], spots: [], bannerText: "", scene: "none", timings: {} };
+  const t0 = performance.now();
+  const minimap = cropRegion(frame, REGIONS.minimap);
+  result.spots = findMinimapEnemies(minimap);
+  const feed = cropRegion(frame, REGIONS.feed);
+  const rows = readFeed ? findFeedRows(feed) : [];
+  result.timings.detect = performance.now() - t0;
+  if (ocr) {
+    for (const row of rows.slice(0, 6)) {
+      const boxes = feedNameBoxes(row);
+      const names = {};
+      for (const side of ["killer", "victim"]) {
+        const bin = trimNameGlyphs(binarizeForOcr(feed, boxes[side], { scale: 4 }), side);
+        const { text, confidence } = await ocrImage(bin);
+        names[side] = confidence >= 35 ? cleanOcrName(text) : cleanOcrName(text);
+      }
+      result.feedRows.push({ ...names, killerSide: row.killerSide, victimSide: row.victimSide, box: row });
+    }
+    if (readBanner) {
+      const banner = cropRegion(frame, REGIONS.banner);
+      const bin = binarizeForOcr(banner, { x0: 0, y0: 0, x1: banner.width - 1, y1: banner.height - 1 }, { scale: 2 });
+      const { text } = await ocrImage(bin, { block: true });
+      result.bannerText = text;
+      result.scene = classifyBannerText(text);
+    }
+  } else {
+    result.feedRows = rows.map((row) => ({ killer: "", victim: "", killerSide: row.killerSide, victimSide: row.victimSide, box: row }));
+  }
+  result.timings.total = performance.now() - t0;
+  return result;
+}
+
+export function useScreenWatcher({ onEvents, getPlayerName, onStats }) {
+  const [state, setState] = useState("off");
+  const [error, setError] = useState("");
+  const [ocrState, setOcrState] = useState("idle");
+  const session = useRef(null);
+  const cb = useRef(onEvents);
+  const nameRef = useRef(getPlayerName);
+  const statsRef = useRef(onStats);
+  useEffect(() => { cb.current = onEvents; nameRef.current = getPlayerName; statsRef.current = onStats; });
+
+  const gate = useRef(null);
+  if (!gate.current) gate.current = { events: createEventGate(), spots: createSpotTracker(), banners: createBannerTracker() };
+
+  function emit(events) {
+    if (events.length) cb.current?.(events);
+  }
+
+  // Shared by live capture and debug sample frames.
+  async function processFrame(frame, now, memo) {
+    const out = [];
+    const feed = cropRegion(frame, REGIONS.feed);
+    const banner = cropRegion(frame, REGIONS.banner);
+    const rows = findFeedRows(feed);
+    const spots = findMinimapEnemies(cropRegion(frame, REGIONS.minimap));
+    const minimap = cropRegion(frame, REGIONS.minimap);
+    for (const spot of createSpotTracker_update(spots, now)) {
+      out.push({ key: "spot", source: "minimap", where: spot.location, nx: spot.nx, ny: spot.ny });
+    }
+    const rowKeys = [];
+    const readRows = [];
+    for (const row of rows.slice(0, 6)) {
+      const boxes = feedNameBoxes(row);
+      const names = {};
+      for (const side of ["killer", "victim"]) {
+        names[side] = await ocrImage(trimNameGlyphs(binarizeForOcr(feed, boxes[side], { scale: 4 }), side)).then((r) => cleanOcrName(r.text)).catch(() => "");
+      }
+      readRows.push({ ...names, killerSide: row.killerSide, victimSide: row.victimSide });
+      rowKeys.push(`${names.killer}>${names.victim}`);
+    }
+    void rowKeys;
+    const fresh = gate.current.events.feed(classifyFeedRows(readRows, nameRef.current?.() || ""), now);
+    for (const event of fresh) {
+      const key = event.kind;
+      out.push({ key, source: "killfeed", killer: event.killer, victim: event.victim, streak: event.streak });
+    }
+    const small = downscale(banner, 4);
+    const changed = frameDifference(small, memo.banner) > 0.012;
+    memo.banner = small;
+    if (changed || memo.bannerPending || now - memo.lastBannerRead > 2500) {
+      memo.lastBannerRead = now;
+      const bin = binarizeForOcr(banner, { x0: 0, y0: 0, x1: banner.width - 1, y1: banner.height - 1 }, { scale: 2 });
+      const text = await ocrImage(bin, { block: true }).then((r) => r.text).catch(() => "");
+      const rawScene = classifyBannerText(text);
+      memo.bannerPending = rawScene !== "none";
+      const scene = gate.current.banners.update(rawScene, now);
+      if (scene) {
+        memo.bannerPending = false;
+        out.push({ key: scene, source: "banner" });
+      }
+      memo.bannerText = text;
+    }
+    statsRef.current?.({ rows: readRows, spots, bannerText: memo.bannerText || "", at: now, minimapSize: [minimap.width, minimap.height] });
+    return out;
+  }
+
+  function createSpotTracker_update(spots, now) {
+    return gate.current.spots.update(spots, now);
+  }
+
+  function release(current) {
+    current.stopped = true;
+    window.clearTimeout(current.timer);
+    current.stream?.getTracks().forEach((track) => track.stop());
+    if (current.video) {
+      current.video.pause();
+      current.video.srcObject = null;
+    }
+  }
+
+  function stop() {
+    const current = session.current;
+    session.current = null;
+    if (current) release(current);
+    setState("off");
+  }
+
+  useEffect(() => () => {
+    const current = session.current;
+    session.current = null;
+    if (current) release(current);
+  }, []);
+
+  async function prepareOcr() {
+    setOcrState("loading");
+    try {
+      await loadOcr();
+      setOcrState("ready");
+      return true;
+    } catch {
+      setOcrState("failed");
+      return false;
+    }
+  }
+
+  async function start() {
+    if (session.current) return;
+    setError("");
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      setError("Screen sharing needs desktop Chrome or Edge.");
+      return;
+    }
+    const current = { timer: 0, stopped: false };
+    session.current = current;
+    setState("starting");
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 10, max: 15 } }, audio: false, selfBrowserSurface: "exclude" });
+      if (session.current !== current) {
+        stream.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      current.stream = stream;
+      const track = stream.getVideoTracks()[0];
+      track?.addEventListener("ended", () => { if (session.current === current) stop(); }, { once: true });
+      const video = document.createElement("video");
+      current.video = video;
+      video.muted = true;
+      video.playsInline = true;
+      video.srcObject = stream;
+      await video.play();
+      await prepareOcr();
+      if (session.current !== current) return;
+      gate.current = { events: createEventGate(), spots: createSpotTracker(), banners: createBannerTracker() };
+      setState("watching");
+      const canvas = document.createElement("canvas");
+      const memo = { banner: null, lastBannerRead: 0 };
+      const loop = async () => {
+        if (session.current !== current) return;
+        const started = performance.now();
+        try {
+          const frame = track?.muted ? null : grabFrame(video, canvas);
+          if (frame) emit(await processFrame(frame, Date.now(), memo));
+        } catch (cause) {
+          console.warn("Vex perception tick failed", cause);
+        }
+        if (session.current !== current) return;
+        current.timer = window.setTimeout(loop, Math.max(60, TICK_MS - (performance.now() - started)));
+      };
+      void loop();
+    } catch (cause) {
+      if (session.current !== current) return;
+      stop();
+      if (cause.name !== "NotAllowedError") setError(cause.message || "Screen sharing couldn't start.");
+    }
+  }
+
+  // Debug: analyze a sequence of sample frames as if they were captured.
+  async function analyzeSamples(frames, { reset = true } = {}) {
+    await prepareOcr();
+    if (reset) gate.current = { events: createEventGate(), spots: createSpotTracker(), banners: createBannerTracker() };
+    const memo = { banner: null, lastBannerRead: -1e9 };
+    const all = [];
+    let now = Date.now();
+    for (const frame of frames) {
+      const events = await processFrame(frame, now, memo);
+      all.push(events);
+      emit(events);
+      now += 500;
+    }
+    return all;
+  }
+
+  return { state, error, ocrState, start, stop, analyzeSamples };
+}

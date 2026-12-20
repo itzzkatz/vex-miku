@@ -1,0 +1,116 @@
+{
+  "root": "VexReply",
+  "components": {
+    "VexReply": {
+      "signature": "VexReply(reaction: string)",
+      "description": "A short reply from Vex, an adult gaming companion, for a small floating overlay. Plain text only, one or two short sentences."
+    },
+    "EnemySpots": {
+      "signature": "EnemySpots(items: EnemySpot[], callout: string)",
+      "description": "A minimap spot alert popup for the floating overlay. Lists spotted enemies and a short playful callout."
+    },
+    "EnemySpot": {
+      "signature": "EnemySpot(agent: string, location: string)",
+      "description": "One spotted enemy from the minimap: the agent name if the red minimap icon is clearly readable, and an approximate map location."
+    },
+    "VexCall": {
+      "signature": "VexCall(reaction: string, call: string)",
+      "description": "Vex’s reaction to a HUD moment paired with a short, playful tactical call for the next fight or round."
+    }
+  },
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "VexReply": {
+        "$ref": "#/$defs/VexReply"
+      },
+      "EnemySpots": {
+        "$ref": "#/$defs/EnemySpots"
+      },
+      "EnemySpot": {
+        "$ref": "#/$defs/EnemySpot"
+      },
+      "VexCall": {
+        "$ref": "#/$defs/VexCall"
+      }
+    },
+    "required": [
+      "VexReply",
+      "EnemySpots",
+      "EnemySpot",
+      "VexCall"
+    ],
+    "additionalProperties": false,
+    "$defs": {
+      "VexReply": {
+        "type": "object",
+        "properties": {
+          "reaction": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reaction"
+        ],
+        "additionalProperties": false,
+        "description": "A short reply from Vex, an adult gaming companion, for a small floating overlay. Plain text only, one or two short sentences."
+      },
+      "EnemySpots": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/EnemySpot"
+            }
+          },
+          "callout": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "items",
+          "callout"
+        ],
+        "additionalProperties": false,
+        "description": "A minimap spot alert popup for the floating overlay. Lists spotted enemies and a short playful callout."
+      },
+      "EnemySpot": {
+        "type": "object",
+        "properties": {
+          "agent": {
+            "type": "string"
+          },
+          "location": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent",
+          "location"
+        ],
+        "additionalProperties": false,
+        "description": "One spotted enemy from the minimap: the agent name if the red minimap icon is clearly readable, and an approximate map location."
+      },
+      "VexCall": {
+        "type": "object",
+        "properties": {
+          "reaction": {
+            "type": "string"
+          },
+          "call": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "reaction",
+          "call"
+        ],
+        "additionalProperties": false,
+        "description": "Vex’s reaction to a HUD moment paired with a short, playful tactical call for the next fight or round."
+      }
+    }
+  },
+  "id": "vex-overlay-companion"
+}

@@ -1,0 +1,205 @@
+{
+  "root": "CoachBrief",
+  "components": {
+    "CoachBrief": {
+      "signature": "CoachBrief(headline: string, roundRead: string, confidence: \"high\" | \"medium\" | \"low\", items: (TacticalCall | UtilityTiming | DeathRead | ProPattern)[])",
+      "description": "The complete round-coaching response. Start with a one-line call and a brief read of the visible state, then show two to four useful coaching blocks."
+    },
+    "TacticalCall": {
+      "signature": "TacticalCall(priority: \"now\" | \"next\" | \"hold\", title: string, instruction: string, reason: string)",
+      "description": "A concise next-play instruction. Use priority now for the immediate call, next for the following beat, or hold for a defensive or post-plant hold."
+    },
+    "UtilityTiming": {
+      "signature": "UtilityTiming(ability: string, timing: string, trigger: string)",
+      "description": "A single ability-use window grounded in the visible HUD or the player's written context. State when to use it and what cue should trigger it; say unknown when the ability is not confirmed ready."
+    },
+    "DeathRead": {
+      "signature": "DeathRead(area: string, likelyAngle: string, confidence: \"confirmed\" | \"likely\" | \"unclear\", response: string)",
+      "description": "A teammate-death read using only a visible kill feed or minimap marker. Clearly separate the observed area from a likely enemy angle, label confidence, and give a safe response."
+    },
+    "ProPattern": {
+      "signature": "ProPattern(pattern: string, adaptation: string, watchFor: string)",
+      "description": "A general high-level pattern commonly used in professional Valorant: for example defaulting for map control, trading contact, layering utility, or setting a post-plant crossfire. Never invent a team, player, tournament, or match citation."
+    }
+  },
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "CoachBrief": {
+        "$ref": "#/$defs/CoachBrief"
+      },
+      "TacticalCall": {
+        "$ref": "#/$defs/TacticalCall"
+      },
+      "UtilityTiming": {
+        "$ref": "#/$defs/UtilityTiming"
+      },
+      "DeathRead": {
+        "$ref": "#/$defs/DeathRead"
+      },
+      "ProPattern": {
+        "$ref": "#/$defs/ProPattern"
+      }
+    },
+    "required": [
+      "CoachBrief",
+      "TacticalCall",
+      "UtilityTiming",
+      "DeathRead",
+      "ProPattern"
+    ],
+    "additionalProperties": false,
+    "$defs": {
+      "CoachBrief": {
+        "type": "object",
+        "properties": {
+          "headline": {
+            "type": "string"
+          },
+          "roundRead": {
+            "type": "string"
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "high",
+              "medium",
+              "low"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TacticalCall"
+                },
+                {
+                  "$ref": "#/$defs/UtilityTiming"
+                },
+                {
+                  "$ref": "#/$defs/DeathRead"
+                },
+                {
+                  "$ref": "#/$defs/ProPattern"
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "headline",
+          "roundRead",
+          "confidence",
+          "items"
+        ],
+        "additionalProperties": false,
+        "description": "The complete round-coaching response. Start with a one-line call and a brief read of the visible state, then show two to four useful coaching blocks."
+      },
+      "TacticalCall": {
+        "type": "object",
+        "properties": {
+          "priority": {
+            "type": "string",
+            "enum": [
+              "now",
+              "next",
+              "hold"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "instruction": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "priority",
+          "title",
+          "instruction",
+          "reason"
+        ],
+        "additionalProperties": false,
+        "description": "A concise next-play instruction. Use priority now for the immediate call, next for the following beat, or hold for a defensive or post-plant hold."
+      },
+      "UtilityTiming": {
+        "type": "object",
+        "properties": {
+          "ability": {
+            "type": "string"
+          },
+          "timing": {
+            "type": "string"
+          },
+          "trigger": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "ability",
+          "timing",
+          "trigger"
+        ],
+        "additionalProperties": false,
+        "description": "A single ability-use window grounded in the visible HUD or the player's written context. State when to use it and what cue should trigger it; say unknown when the ability is not confirmed ready."
+      },
+      "DeathRead": {
+        "type": "object",
+        "properties": {
+          "area": {
+            "type": "string"
+          },
+          "likelyAngle": {
+            "type": "string"
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "confirmed",
+              "likely",
+              "unclear"
+            ]
+          },
+          "response": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "area",
+          "likelyAngle",
+          "confidence",
+          "response"
+        ],
+        "additionalProperties": false,
+        "description": "A teammate-death read using only a visible kill feed or minimap marker. Clearly separate the observed area from a likely enemy angle, label confidence, and give a safe response."
+      },
+      "ProPattern": {
+        "type": "object",
+        "properties": {
+          "pattern": {
+            "type": "string"
+          },
+          "adaptation": {
+            "type": "string"
+          },
+          "watchFor": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "pattern",
+          "adaptation",
+          "watchFor"
+        ],
+        "additionalProperties": false,
+        "description": "A general high-level pattern commonly used in professional Valorant: for example defaulting for map control, trading contact, layering utility, or setting a post-plant crossfire. Never invent a team, player, tournament, or match citation."
+      }
+    }
+  },
+  "id": "valorant-round-coach"
+}

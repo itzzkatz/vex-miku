@@ -1,0 +1,109 @@
+:root {
+  color-scheme: dark;
+  --bg: #0f1420;
+  --panel: #171d2c;
+  --panel-2: #1e2638;
+  --line: #2b3550;
+  --text: #eef3f7;
+  --muted: #9aa7bd;
+  --mint: #39d9cb;
+  --pink: #ff7fb3;
+  --red: #ff5d6c;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; min-height: 100%; background: radial-gradient(1200px 600px at 20% 0%, #1b2440 0%, var(--bg) 60%); color: var(--text); }
+body { font: 14px/1.5 "Segoe UI", system-ui, sans-serif; }
+button, input { font: inherit; color: inherit; }
+button:focus-visible, input:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+
+.vw-app { min-height: 100vh; display: flex; flex-direction: column; }
+.vw-nav { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 14px 24px; border-bottom: 1px solid var(--line); }
+.vw-brand { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; }
+.vw-brand span, .vw-dot { color: var(--mint); }
+.vw-brand small { color: var(--muted); font-weight: 500; font-size: 12px; margin-left: 8px; }
+.vw-nav-actions { display: flex; align-items: center; gap: 12px; }
+
+.vw-main { flex: 1; display: grid; grid-template-columns: minmax(320px, 1.05fr) minmax(340px, 1fr); gap: 20px; padding: 20px 24px 32px; max-width: 1400px; width: 100%; margin: 0 auto; }
+@media (max-width: 860px) { .vw-main { grid-template-columns: 1fr; } }
+.vw-left { min-width: 0; }
+.vw-right { display: grid; gap: 14px; align-content: start; min-width: 0; }
+
+.vw-stage { position: relative; display: flex; flex-direction: column; height: calc(100vh - 130px); min-height: 520px; border: 1px solid var(--line); border-radius: 20px; background: linear-gradient(180deg, #1a2236 0%, #121826 100%); overflow: hidden; }
+.vw-stage--mini { height: 100vh; min-height: 0; border: 0; border-radius: 0; }
+.vw-model { flex: 1; min-height: 0; position: relative; }
+.vex-model-stage { position: absolute; inset: 0; }
+.vex-model-canvas { width: 100%; height: 100%; display: block; }
+.vex-model-fallback { position: absolute; inset: 15%; width: 70%; height: 70%; object-fit: contain; opacity: 0.8; }
+.vex-model-stage--ready .vex-model-fallback { display: none; }
+
+.vw-bubble { position: relative; margin: 18px 18px 0; padding: 12px 16px; border-radius: 18px 18px 18px 4px; background: #f7fbff; color: #16202e; box-shadow: 0 10px 30px #0006; animation: vw-pop 0.35s ease-out; z-index: 2; }
+.vw-bubble p { margin: 4px 0 0; font-size: 17px; font-weight: 600; line-height: 1.35; }
+.vw-bubble small { color: #52627a; }
+.vw-bubble--happy, .vw-bubble--hype { border: 2px solid #2fc9b8; }
+.vw-bubble--sad { border: 2px solid #9aa7bd; }
+.vw-bubble--alert { border: 2px solid #ff5d6c; }
+.vw-bubble--listening { border: 2px solid #ff7fb3; }
+.vw-bubble-meta { display: flex; gap: 8px; align-items: center; font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #52627a; }
+@keyframes vw-pop { from { transform: translateY(8px) scale(0.96); opacity: 0; } to { transform: none; opacity: 1; } }
+.vw-chip { display: inline-block; padding: 1px 7px; border-radius: 999px; background: #e3ecf5; color: #2c3b52; font-size: 10px; letter-spacing: 0.04em; }
+.vw-chip--ai { background: #d9f7f2; color: #0d6b62; }
+
+.vw-status-row { display: flex; gap: 8px; padding: 10px 16px 14px; }
+.vw-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); font-size: 12px; }
+.vw-pill i, .vw-live-mic i { width: 8px; height: 8px; border-radius: 50%; background: #5b6880; display: inline-block; }
+.vw-pill[data-on="true"] { color: var(--text); border-color: #2c7f77; }
+.vw-pill[data-on="true"] i { background: var(--mint); box-shadow: 0 0 0 3px #39d9cb33; }
+.vw-pill--mic[data-on="true"] { border-color: #b3456f; }
+.vw-pill--mic[data-on="true"] i { background: var(--pink); box-shadow: 0 0 0 3px #ff7fb333; }
+.vw-live-mic { display: inline-flex; align-items: center; gap: 8px; color: var(--pink); font-weight: 600; font-size: 12px; }
+.vw-live-mic i { background: var(--pink); transition: transform 0.08s linear; }
+
+.vw-card { border: 1px solid var(--line); border-radius: 14px; background: var(--panel); padding: 14px 16px; }
+.vw-card[data-mic="true"] { border-color: #b3456f; box-shadow: 0 0 0 2px #ff7fb322; }
+.vw-card h2 { margin: 0 0 10px; font-size: 14px; display: flex; gap: 8px; align-items: center; }
+.vw-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.vw-btn { padding: 7px 12px; border-radius: 9px; border: 1px solid var(--line); background: var(--panel-2); cursor: pointer; }
+.vw-btn:hover:not(:disabled) { border-color: #4a5a80; }
+.vw-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.vw-btn[aria-pressed="true"] { border-color: var(--mint); color: var(--mint); }
+.vw-btn--primary { background: var(--mint); color: #06221f; border-color: var(--mint); font-weight: 650; }
+input[type="text"], input:not([type]), .vw-field input, .vw-row input { padding: 7px 10px; border-radius: 9px; border: 1px solid var(--line); background: #0f1522; min-width: 0; }
+.vw-row input { flex: 1; }
+.vw-field { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
+.vw-field input { color: var(--text); font-size: 14px; }
+.vw-muted { color: var(--muted); font-size: 12px; margin: 6px 0 0; }
+.vw-error { color: #ff98a2; font-size: 12px; }
+.vw-legend { margin: 10px 0 0; padding-left: 18px; color: var(--muted); font-size: 12px; }
+.vw-legend b { color: var(--text); }
+.vw-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.vw-meter { flex: 1; height: 8px; border-radius: 999px; background: #0f1522; overflow: hidden; min-width: 80px; }
+.vw-meter span { display: block; height: 100%; background: linear-gradient(90deg, var(--mint), var(--pink)); transition: width 0.08s linear; }
+.vw-log { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 320px; overflow: auto; }
+.vw-log li { border-left: 2px solid var(--line); padding-left: 10px; font-size: 12px; }
+.vw-log li[data-seen] { opacity: 0.75; }
+.vw-log p { margin: 2px 0 0; font-size: 13px; }
+.vw-log time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.vw-stats { font-size: 11px; background: #0f1522; padding: 8px; border-radius: 8px; overflow: auto; }
+.vw-foot { color: var(--muted); font-size: 11px; }
+.vw-popped { display: grid; place-items: center; gap: 12px; height: 300px; border: 1px dashed var(--line); border-radius: 20px; color: var(--muted); }
+.vw-pip-body { margin: 0; background: transparent; }
+.vw-mini { height: 100vh; }
+
+/* OpenUI-rendered replies inside the speech bubble */
+.vw-openui { margin-top: 4px; color: #16202e; }
+.vw-openui .vex-reaction { margin: 0; font-size: 17px; font-weight: 600; line-height: 1.35; color: #16202e; }
+.vw-openui .vex-call { margin-top: 8px; padding: 7px 10px; border-radius: 10px; background: #e6f8f5; border-left: 3px solid #2fc9b8; }
+.vw-openui .vex-call > span { display: block; font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: #0d6b62; font-weight: 700; }
+.vw-openui .vex-call .vex-reaction { font-size: 14px; font-weight: 500; }
+.vw-openui .vex-spot-pop { margin: 0; padding: 0; background: none; border: 0; }
+.vw-openui .vex-spot-kicker { display: block; font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: #b3263a; font-weight: 700; }
+.vw-openui .vex-spot-list { display: flex; flex-wrap: wrap; gap: 6px; margin: 5px 0; }
+.vw-openui .vex-spot-row { display: inline-flex; gap: 6px; align-items: center; padding: 3px 9px; border-radius: 999px; background: #fdecef; border: 1px solid #f4b8c1; font-size: 13px; }
+.vw-openui .vex-spot-agent { font-weight: 700; color: #b3263a; }
+.vw-openui .vex-spot-location { color: #16202e; }
+.vw-openui .vex-spot-callout { margin: 4px 0 0; font-size: 16px; font-weight: 600; line-height: 1.35; color: #16202e; }
+.vw-log .vex-reaction, .vw-log .vex-spot-callout { font-size: 13px; font-weight: 500; color: var(--text); margin: 2px 0 0; }
+.vw-log .vex-call { margin-top: 3px; }
+.vw-log .vex-call > span, .vw-log .vex-spot-kicker { font-size: 10px; color: var(--muted); text-transform: uppercase; }
+.vw-log .vex-spot-row { display: inline-flex; gap: 6px; margin-right: 6px; font-size: 12px; }
+.vw-log .vex-spot-agent { color: #ff98a2; font-weight: 600; }
