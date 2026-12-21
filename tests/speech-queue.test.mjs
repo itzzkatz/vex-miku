@@ -118,18 +118,24 @@ test("web: turning Speak off stops the current line, and nothing is waiting", as
   await tick();
 });
 
-test("panel: an event that waited in the reaction queue is shown but not spoken, on the panel or desktop Miku", async () => {
+test("panel: an event that waited in the reaction queue is dropped entirely: no bubble, no desktop line, no voice", async () => {
   const { readFileSync } = await import("node:fs");
   const src = readFileSync(new URL("../src/app/vex-web.jsx", import.meta.url), "utf8");
   const drain = src.slice(src.indexOf("const drain = useCallback"), src.indexOf("const pushEvents = useCallback"));
-  // events that have to wait, or sit behind another event, are marked as waited
-  assert.match(drain, /window\.setTimeout\(drain, Math\.max\(100, showingUntil\.current - now\)\);\s*return;/);
-  assert.equal((drain.match(/e\.waited = true/g) || []).length, 2);
-  assert.match(drain, /shownLate\.current = next\.waited === true;/);
+  // blocked by the reaction still showing: the whole queue is dropped, nothing is retried later
+  assert.match(drain, /if \(now < showingUntil\.current && priority\(next\) <= currentPriority\.current\) \{\s*[^]*?queue\.current = \[\];\s*return;/);
+  // shown event: anything queued behind it is dropped instead of shown later
+  const afterShift = drain.slice(drain.indexOf("queue.current.shift();"));
+  assert.match(afterShift, /queue\.current = \[\];\s*[^]*?show\(next\);/);
+  assert.doesNotMatch(drain, /setTimeout/);
+  assert.doesNotMatch(src, /waited|shownLate/);
+  // every event that reaches show() is presented: spoken (subject to the voice switches) and sent to desktop Miku
   const show = src.slice(src.indexOf("const show = useCallback"), src.indexOf("const drain = useCallback"));
-  assert.match(show, /const late = shownLate\.current;/);
-  assert.match(show, /if \(!late\) say\(shown\.text, event\.source, \{ builtin \}\);/);
-  assert.match(show, /toDesktop\(late \|\| builtinVoiceOff\(builtin\) \? \{ \.\.\.shown, textOnly: true \} : shown\);/);
+  assert.match(show, /say\(shown\.text, event\.source, \{ builtin \}\);/);
+  assert.match(show, /toDesktop\(builtinVoiceOff\(builtin\) \? \{ \.\.\.shown, textOnly: true \} : shown\);/);
+  // the alternation turn is only started inside show(), which dropped events never reach
+  assert.equal((src.match(/alternator\.current\.start\(/g) || []).length, 2); // show() and typed chat
+  assert.doesNotMatch(drain, /alternator/);
 });
 
 test("desktop: no waiting line is kept", async () => {

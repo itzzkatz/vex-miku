@@ -252,13 +252,12 @@ export default function VexWeb() {
     // turn waits for the AI line (built-in line once if the AI fails), a built-in turn uses the
     // built-in line right away. The bubble and desktop Miku get the line only once it is chosen,
     // so each interaction shows and says exactly one line.
-    const late = shownLate.current; // waited in the queue: bubble only, no voice line
     const turn = alternator.current.start(aiRef.current);
     const present = (shown, builtin) => {
       setCurrent(shown);
       setLog((prev) => [shown, ...prev].slice(0, 30));
-      if (!late) say(shown.text, event.source, { builtin });
-      toDesktop(late || builtinVoiceOff(builtin) ? { ...shown, textOnly: true } : shown);
+      say(shown.text, event.source, { builtin });
+      toDesktop(builtinVoiceOff(builtin) ? { ...shown, textOnly: true } : shown);
     };
     if (turn.planned === "builtin") {
       const result = resolveInteraction({ planned: "builtin", localText: entry.text });
@@ -301,20 +300,19 @@ export default function VexWeb() {
     queue.current.sort((a, b) => priority(b) - priority(a));
     const next = queue.current[0];
     if (now < showingUntil.current && priority(next) <= currentPriority.current) {
-      for (const e of queue.current) e.waited = true; // had to wait: shown later, bubble only
-      window.setTimeout(drain, Math.max(100, showingUntil.current - now));
+      // An earlier reaction is still showing: every queued event had to wait, so all are dropped.
+      queue.current = [];
       return;
     }
     queue.current.shift();
-    shownLate.current = next.waited === true;
+    // Anything else queued behind this event would have to wait: dropped, never shown later.
+    queue.current = [];
+    // Dropped waiting events never reach show(), so they do not take an AI / built-in turn.
     show(next);
-    for (const e of queue.current) e.waited = true; // behind another event: shown later, bubble only
-    if (queue.current.length) window.setTimeout(drain, HOLD_MS);
   }, [show]);
-  // No queuing of voice lines: an event that had to wait (an earlier reaction was still showing,
-  // or another event went first) is still shown as a bubble later, but it is not spoken, on the
-  // panel or on desktop Miku, and never spoken later.
-  const shownLate = useRef(false); // the event being shown now waited in the queue
+  // No queuing: an event that had to wait (an earlier reaction was still showing, or another
+  // event went first) is dropped entirely. It gets no bubble on the panel, is not sent to
+  // desktop Miku, is not spoken, and never appears later.
 
   const pushEvents = useCallback((events) => {
     const now = Date.now();

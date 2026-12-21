@@ -18,7 +18,7 @@ test("panel: toggle exists, is saved, and silences built-in lines on the panel a
   assert.match(src, /Fish Audio for built-in lines<\/label>/);
   assert.match(src, /localStorage\.setItem\(FISH_BUILTIN_KEY/);
   assert.match(src, /if \(builtinVoiceOff\(builtin\)\) return;/);
-  assert.match(src, /if \(!late\) say\(shown\.text, event\.source, \{ builtin \}\);/);
+  assert.match(src, /say\(shown\.text, event\.source, \{ builtin \}\);/);
   assert.match(src, /present\(entry, true\); \/\/ AI failed: the built-in local line is used, once/);
   assert.match(src, /textOnly: builtinVoiceOff\(builtin\)/);
   assert.match(src, /say\(spokenTextFromReply\(reply\), "chat", \{ builtin \}\);/);
