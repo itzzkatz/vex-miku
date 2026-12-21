@@ -117,3 +117,6 @@ input[type="text"], input:not([type]), .vw-field input, .vw-row input { padding:
 .vw-voice-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); display: inline-block; }
 .vw-voice-btn[data-on="true"] .vw-voice-dot { background: var(--mint); box-shadow: 0 0 6px var(--mint); }
 .vw-voice-btn[data-on="false"] { opacity: 0.7; text-decoration: line-through; text-decoration-color: rgba(255, 255, 255, 0.35); }
+
+.vw-btn--sing { border-color: var(--pink); }
+.vw-sing-bubble { position: absolute; right: 18px; top: 18px; z-index: 3; padding: 8px 14px; border-radius: 16px 16px 4px 16px; background: #ffe3f0; color: #5a1436; font-weight: 600; box-shadow: 0 8px 24px #0006; animation: vw-pop 0.35s ease-out; max-width: 60%; }

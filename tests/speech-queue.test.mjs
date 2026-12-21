@@ -128,8 +128,8 @@ test("panel: an event that waited in the reaction queue is shown but not spoken,
   assert.match(drain, /shownLate\.current = next\.waited === true;/);
   const show = src.slice(src.indexOf("const show = useCallback"), src.indexOf("const drain = useCallback"));
   assert.match(show, /const late = shownLate\.current;/);
-  assert.match(show, /if \(!late\) say\(entry\.text, event\.source, \{ builtin: true \}\);/);
-  assert.match(show, /if \(late\) \{[\s\S]*?textOnly: true \}\);\s*return;\s*\}/);
+  assert.match(show, /if \(!late\) say\(shown\.text, event\.source, \{ builtin \}\);/);
+  assert.match(show, /toDesktop\(late \|\| builtinVoiceOff\(builtin\) \? \{ \.\.\.shown, textOnly: true \} : shown\);/);
 });
 
 test("desktop: no waiting line is kept", async () => {

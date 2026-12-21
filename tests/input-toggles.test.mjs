@@ -74,8 +74,12 @@ test("panel: events from an input that is off are not queued, logged, shown or s
 test("one spoken line per action: local line is text only while the AI line is awaited", () => {
   const src = read("src/app/vex-web.jsx");
   const show = src.slice(src.indexOf("const show = useCallback"), src.indexOf("const drain = useCallback"));
-  assert.equal((show.match(/say\(/g) || []).length, 2);
-  assert.match(show, /toDesktop\(\{ \.\.\.entry, textOnly: true \}\)/);
+  // one place speaks and one place sends to desktop Miku, both inside present(), called once per interaction
+  assert.equal((show.match(/say\(/g) || []).length, 1);
+  assert.equal((show.match(/toDesktop\(/g) || []).length, 1);
+  assert.match(show, /if \(finished\) return; \/\/ one result per interaction/);
+  // while the AI line is awaited nothing is sent to desktop Miku; the chosen line follows once
+  assert.doesNotMatch(show, /toDesktop\(\{ \.\.\.entry, textOnly: true \}\)/);
 });
 
 test("a banner that stays on screen is not reported again after the cooldown", () => {

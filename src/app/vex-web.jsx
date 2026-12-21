@@ -11,10 +11,11 @@ import { vexReply } from "../lib/vex-reply.js";
 import { companionLibrary } from "../lib/companion-library.jsx";
 import { frameFromImageUrl, useScreenWatcher } from "../lib/use-screen-watcher.js";
 import { useMic } from "../lib/use-mic.js";
-import { speakLine, stopSpeaking } from "../lib/speech-player.js";
+import { speakLine, speechActive, stopSpeaking } from "../lib/speech-player.js";
+import { SINGING_TEXT, SONG_TITLE, createSinger, createSongAudio } from "../lib/singing.js";
 import VexModel from "./vex-model.jsx";
 import { MAP_NAMES } from "../lib/perception/callouts.js";
-import { chooseVoiceLine, waitsForAiLine } from "../lib/one-voice-line.js";
+import { createAlternator, resolveInteraction } from "../lib/one-voice-line.js";
 import { FISH_BUILTIN_KEY, SPEAK_ALOUD_KEY, VOICE_CATEGORIES, VOICE_LINES_KEY, filterEnabledEvents, inputEnabled, normalizeFishBuiltin, normalizeSpeakAloud, normalizeVoiceCategories, scanInputs, voiceAllowedForSource } from "../lib/voice-categories.js";
 
 const PRIORITY = {
@@ -210,6 +211,32 @@ export default function VexWeb() {
   }, []);
   useEffect(() => { if (!speak) stopSpeaking(); }, [speak]);
 
+  // Singing: short random portions of the local song MP3, played by this panel.
+  const [sing, setSing] = useState({ state: "idle", reason: "" });
+  const singerRef = useRef(null);
+  const singHostRef = useRef(null);
+  useEffect(() => {
+    const host = singHostRef.current;
+    if (!host) return undefined;
+    const singer = createSinger({
+      audioFactory: () => createSongAudio(host),
+      speakAloud: () => speakRef.current,
+      speechActive,
+      onState: (next) => setSing(next),
+    });
+    singerRef.current = singer;
+    return () => { singer.dispose(); singerRef.current = null; host.replaceChildren(); };
+  }, []);
+  const speakWasOn = useRef(speak);
+  useEffect(() => {
+    if (speakWasOn.current && !speak) singerRef.current?.speakAloudOff();
+    speakWasOn.current = speak;
+  }, [speak]);
+
+  // Alternation between AI lines and built-in lines, shared by game events, buttons and chat.
+  const alternator = useRef(null);
+  if (!alternator.current) alternator.current = createAlternator("ai");
+
   const show = useCallback((event) => {
     if (!inputEnabled(event.source, voiceCatsRef.current)) return; // input switched off
     const id = ++idRef.current;
@@ -217,61 +244,55 @@ export default function VexWeb() {
     const reply = localOpenUiReply(event, localLine(event, toneRef.current));
     const emote = EMOTES[event.streak >= 2 && (event.key === "kill" || event.key === "ally-kill") ? "multikill" : event.key] || "idle";
     const entry = { id, key: event.key, reply, text: spokenTextFromReply(reply), label: labelFor(event), source: event.source, emote, detail: event.detail || "", at: Date.now(), ai: false };
-    setCurrent(entry);
     setEmotion(emote);
     setReactKey(id);
-    setLog((prev) => [entry, ...prev].slice(0, 30));
     showingUntil.current = Date.now() + HOLD_MS;
     currentPriority.current = priority(event);
-    // One voice line per action: with AI lines on, the desktop first gets the local line as
-    // text only, and the single spoken line (AI, or local if the AI fails) is sent afterwards.
-    const waitForAi = waitsForAiLine(aiRef.current, event.source);
+    // One voice line per interaction. With "Fresh AI lines" on, interactions alternate: an AI
+    // turn waits for the AI line (built-in line once if the AI fails), a built-in turn uses the
+    // built-in line right away. The bubble and desktop Miku get the line only once it is chosen,
+    // so each interaction shows and says exactly one line.
     const late = shownLate.current; // waited in the queue: bubble only, no voice line
-    if (!waitForAi) {
-      if (!late) say(entry.text, event.source, { builtin: true });
-      toDesktop(late || builtinVoiceOff(true) ? { ...entry, textOnly: true } : entry);
+    const turn = alternator.current.start(aiRef.current);
+    const present = (shown, builtin) => {
+      setCurrent(shown);
+      setLog((prev) => [shown, ...prev].slice(0, 30));
+      if (!late) say(shown.text, event.source, { builtin });
+      toDesktop(late || builtinVoiceOff(builtin) ? { ...shown, textOnly: true } : shown);
+    };
+    if (turn.planned === "builtin") {
+      const result = resolveInteraction({ planned: "builtin", localText: entry.text });
+      alternator.current.finish(turn.ticket, result);
+      present(entry, true);
     } else {
-      toDesktop({ ...entry, textOnly: true });
-    }
-    window.clearTimeout(idleTimer.current);
-    idleTimer.current = window.setTimeout(() => { setEmotion("idle"); currentPriority.current = 0; }, HOLD_MS);
-
-    if (waitForAi) {
+      // AI turn: keep the previous bubble until the AI line (or the fallback) is known.
       const controller = new AbortController();
-      let aiEntry = null; // the AI line once it is shown, so desktop Miku shows the same text
-      const finishVoice = (ai) => {
-        // Say exactly one line for this action, and only if it is still the one on screen.
+      let finished = false;
+      const finishVoice = (ai, fresh = null) => {
+        if (finished) return; // one result per interaction
+        finished = true;
         // Input switched off while waiting for the AI: no line, no bubble.
         const off = !inputEnabled(event.source, voiceCatsRef.current);
-        const choice = chooseVoiceLine({ localText: entry.text, ai, superseded: off || shownId.current !== id });
-        if (off) return;
-        if (!choice.speak) return;
-        if (late) { // waited in the queue: show the chosen text on desktop Miku, but do not say it
-          const shownLateText = choice.fromAi && aiEntry ? aiEntry : entry;
-          toDesktop({ ...shownLateText, text: choice.speak, textOnly: true });
-          return;
-        }
-        const builtin = !(choice.fromAi && aiEntry); // AI failed: the built-in local line is used
-        say(choice.speak, event.source, { builtin });
-        const shown = choice.fromAi && aiEntry ? aiEntry : entry;
-        toDesktop({ ...shown, text: choice.speak, textOnly: builtinVoiceOff(builtin) });
+        const result = resolveInteraction({ planned: "ai", localText: entry.text, ai, superseded: off || shownId.current !== id });
+        alternator.current.finish(turn.ticket, result);
+        if (result.superseded || !result.speak) return;
+        if (result.fromAi && fresh) present({ ...entry, reply: fresh, text: result.speak, ai: true }, false);
+        else present(entry, true); // AI failed: the built-in local line is used, once
       };
       streamCoach({ mode: "companion", tone: toneRef.current, prompt: aiPromptFor(event, toneRef.current) }, {
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(9000)]),
       }).then((raw) => {
         if (!isRenderableReply(raw)) { finishVoice({ ok: false }); return; } // keep the local OpenUI line
         const fresh = normalizeReply(raw);
-        const aiText = spokenTextFromReply(fresh);
-        setCurrent((cur) => (cur.id === id ? { ...cur, reply: fresh, text: aiText, ai: true } : cur));
-        setLog((prev) => prev.map((item) => (item.id === id ? { ...item, reply: fresh, text: aiText, ai: true } : item)));
         setAiState("");
-        aiEntry = { ...entry, text: aiText, reply: fresh };
-        finishVoice({ ok: true, text: aiText });
+        finishVoice({ ok: true, text: spokenTextFromReply(fresh) }, fresh);
       }).catch(() => {
         setAiState("AI lines unavailable, using local lines");
         finishVoice({ ok: false });
       });
     }
+    window.clearTimeout(idleTimer.current);
+    idleTimer.current = window.setTimeout(() => { setEmotion("idle"); currentPriority.current = 0; }, HOLD_MS);
   }, [say, toDesktop]);
 
   const drain = useCallback(() => {
@@ -362,23 +383,37 @@ export default function VexWeb() {
     void replyToText(text);
   }
 
+
   async function replyToText(text) {
     const id = ++idRef.current;
     shownId.current = id;
     setEmotion("listening");
+    const localReply = vexReply(localLine({ key: "voice-chat", text }, tone));
+    // Typed chat takes part in the AI / built-in alternation while "Fresh AI lines" is on.
+    const turn = alternator.current.start(aiRef.current);
+    const showReply = (reply, builtin) => {
+      // A newer interaction took over while waiting: this reply is dropped (latest only).
+      const text = spokenTextFromReply(reply);
+      const result = resolveInteraction({ planned: builtin ? "builtin" : "ai", localText: builtin ? text : spokenTextFromReply(localReply), ai: builtin ? { ok: false } : { ok: true, text }, superseded: shownId.current !== id });
+      alternator.current.finish(turn.ticket, result);
+      if (result.superseded) return;
+      setCurrent({ id, key: "chat", reply, text: spokenTextFromReply(reply), label: "Miku replies", source: "chat", at: Date.now() });
+      say(spokenTextFromReply(reply), "chat", { builtin });
+      toDesktop({ text: spokenTextFromReply(reply), reply, source: "chat", emote: "listening", label: "Miku replies", key: "chat", textOnly: builtinVoiceOff(builtin) });
+    };
+    if (turn.planned === "builtin") {
+      showReply(localReply, true);
+      setEmotion("idle");
+      return;
+    }
     setCurrent({ id, key: "chat", reply: vexReply("One sec bestie, I'm listening…"), text: "…", label: "Miku replies", source: "chat", at: Date.now() });
     try {
       const raw = await streamCoach({ mode: "companion", tone, prompt: `The player typed: "${text.slice(0, 300)}". Reply in one short sentence (max 30 words) as Vex, a playful Hatsune Miku Valorant companion.` }, { signal: AbortSignal.timeout(12000) });
       const fromAi = isRenderableReply(raw);
-      const reply = fromAi ? normalizeReply(raw) : vexReply(localLine({ key: "voice-chat", text }, tone));
-      setCurrent({ id, key: "chat", reply, text: spokenTextFromReply(reply), label: "Miku replies", source: "chat", at: Date.now() });
-      say(spokenTextFromReply(reply), "chat", { builtin: !fromAi });
-      toDesktop({ text: spokenTextFromReply(reply), reply, source: "chat", emote: "listening", label: "Miku replies", key: "chat", textOnly: builtinVoiceOff(!fromAi) });
+      const reply = fromAi ? normalizeReply(raw) : localReply;
+      showReply(reply, !fromAi);
     } catch {
-      const reply = vexReply(localLine({ key: "voice-chat", text }, tone));
-      setCurrent({ id, key: "chat", reply, text: spokenTextFromReply(reply), label: "Miku replies", source: "chat", at: Date.now() });
-      say(spokenTextFromReply(reply), "chat", { builtin: true });
-      toDesktop({ text: spokenTextFromReply(reply), reply, source: "chat", emote: "listening", label: "Miku replies", key: "chat", textOnly: builtinVoiceOff(true) });
+      showReply(localReply, true);
     }
     setEmotion("idle");
   }
@@ -425,6 +460,9 @@ export default function VexWeb() {
         <div className="vw-openui" data-testid="openui-reply"><Renderer library={companionLibrary} response={current.reply} /></div>
         {current.detail && <small>{current.detail}</small>}
       </div>
+      {sing.state === "singing" && (
+        <div className="vw-sing-bubble" role="status" aria-live="polite" data-testid="sing-bubble">{SINGING_TEXT}</div>
+      )}
       <div className="vw-model"><VexModel centered emotion={emotion} reactKey={reactKey} /></div>
       <div className="vw-status-row">
         <span className="vw-pill" data-on={watching}><i />{watching ? "Watching screen" : "Screen off"}</span>
@@ -534,7 +572,19 @@ export default function VexWeb() {
               <button type="button" className="vw-btn" onClick={() => manual("win")}>We won</button>
               <button type="button" className="vw-btn" onClick={() => manual("loss")}>Rough round</button>
               <button type="button" className="vw-btn" onClick={() => manual("hype")}>Hype me</button>
+              <button type="button" className="vw-btn vw-btn--sing" onClick={() => singerRef.current?.singNow()} data-testid="sing-button" title={`Miku sings a short random part of ${SONG_TITLE}`}>♪ Sing</button>
+              {sing.state === "singing" && <button type="button" className="vw-btn" onClick={() => singerRef.current?.stop()} data-testid="sing-stop">Stop singing</button>}
             </div>
+            <p className="vw-muted" data-testid="sing-status">
+              {sing.state === "singing" ? "Miku is singing a short part of her song."
+                : sing.state === "loading" ? "Starting the song…"
+                : sing.state === "blocked" ? "Your browser blocked the song from playing on its own. Press Sing to hear it."
+                : sing.state === "unavailable" ? `Miku can't play the song here: ${sing.reason}`
+                : speak ? "Miku sometimes sings a short part of her song on her own, about once every 10 minutes on average."
+                : "Turn on “Speak lines aloud” for Miku to sing short parts of her song on her own. Sing plays a part any time."}
+            </p>
+            {/* Hidden <audio> element for the local song file. */}
+            <div ref={singHostRef} hidden data-testid="song-player" />
             <form className="vw-row" onSubmit={sendTyped}>
               <input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Type to Miku" maxLength={300} aria-label="Type to Miku" />
               <button type="submit" className="vw-btn">Send</button>

@@ -48,6 +48,11 @@ export function speechBusy() {
   return Boolean(current) || Date.now() < lastStartAt + MIN_GAP_MS;
 }
 
+// True only while a line is being prepared or spoken (not during the 10 s gap afterwards).
+export function speechActive() {
+  return Boolean(current);
+}
+
 // Safety net: if an "ended" event never arrives, move on after a generous estimate of the line.
 function maxLineMs(text) {
   return Math.max(8000, text.length * 150 + 4000);
